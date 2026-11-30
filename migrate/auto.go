@@ -447,11 +447,11 @@ func lock(ctx context.Context, c *caduceus.Conn, ns string, o AutoOptions) (time
 			return time.Since(start), nil
 		}
 		if !time.Now().Before(deadline) {
-			return time.Since(start), fmt.Errorf("%w: waited %s for schema %s",
-				ErrLockBusy, time.Since(start).Round(time.Millisecond), ns)
+			return time.Since(start), fmt.Errorf("%w: waited %s for schema %s%s",
+				ErrLockBusy, time.Since(start).Round(time.Millisecond), ns, lockHolder(ctx, c, key))
 		}
 		if attempt == 0 {
-			o.logf("storm: another process is migrating schema %s; waiting up to %s", ns, o.lockWait())
+			o.logf("storm: another process is migrating schema %s; waiting up to %s%s", ns, o.lockWait(), lockHolder(ctx, c, key))
 		}
 		select {
 		case <-ctx.Done():
@@ -459,6 +459,53 @@ func lock(ctx context.Context, c *caduceus.Conn, ns string, o AutoOptions) (time
 		case <-time.After(pollInterval):
 		}
 	}
+}
+
+// lockHolder says which session holds the advisory lock key, for the error
+// and the log line that report waiting on it: its process id, application
+// name, client address, when it connected and what it is doing. A stale lock
+// is otherwise a mystery — the session holding it may belong to another
+// replica, a crashed run's connection the server has not noticed is gone,
+// or a pooler (pgbouncer in transaction mode) keeping a server connection
+// alive after its client left. It is best effort: without permission to see
+// the session (pg_stat_activity hides other roles' sessions from ordinary
+// roles) or on any error it returns what it can, or nothing.
+//
+// A bigint advisory key is stored in pg_locks split across classid (the high
+// 32 bits) and objid (the low 32), with objsubid 1.
+func lockHolder(ctx context.Context, c *caduceus.Conn, key int64) string {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+	defer cancel()
+	hi, lo := int64(uint64(key)>>32), int64(uint64(key)&0xffffffff)
+	var pid int64
+	var app, addr, since, state string
+	err := c.QueryRow(ctx, `SELECT l.pid::bigint,
+		coalesce(a.application_name, ''),
+		coalesce(host(a.client_addr), CASE WHEN a.pid IS NULL THEN '' ELSE 'local socket' END),
+		coalesce(to_char(a.backend_start AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), ''),
+		coalesce(a.state, '') || coalesce(' for ' || date_trunc('second', now() - a.state_change)::text, '')
+		FROM pg_locks l LEFT JOIN pg_stat_activity a ON a.pid = l.pid
+		WHERE l.locktype = 'advisory' AND l.granted AND l.objsubid = 1
+		AND l.classid::bigint = $1 AND l.objid::bigint = $2
+		AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+		LIMIT 1`, hi, lo).Scan(&pid, &app, &addr, &since, &state)
+	if err != nil {
+		return ""
+	}
+	parts := []string{fmt.Sprintf("pid %d", pid)}
+	if app != "" {
+		parts = append(parts, fmt.Sprintf("application %q", app))
+	}
+	if addr != "" {
+		parts = append(parts, "from "+addr)
+	}
+	if since != "" {
+		parts = append(parts, "connected "+since)
+	}
+	if state != "" {
+		parts = append(parts, state)
+	}
+	return "; held by " + strings.Join(parts, ", ")
 }
 
 const (
