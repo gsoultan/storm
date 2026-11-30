@@ -11,6 +11,7 @@ package migrate_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"hash/fnv"
 	"os"
 	"slices"
@@ -302,6 +303,16 @@ func TestAuto_LockBusyIsReportedAndAppliesNothing(t *testing.T) {
 	res, err := migrate.Auto(ctx, c, users(), migrate.AutoOptions{Schema: ns, LockWait: -1})
 	if !errors.Is(err, migrate.ErrLockBusy) {
 		t.Fatalf("Auto with the lock held returned %v, want ErrLockBusy", err)
+	}
+	t.Logf("busy: %v", err)
+	// The error names the session holding the lock, so a stale one can be
+	// found and ended.
+	var holderPID int64
+	if err := holder.QueryRow(ctx, "SELECT pg_backend_pid()::bigint").Scan(&holderPID); err != nil {
+		t.Fatal(err)
+	}
+	if want := fmt.Sprintf("held by pid %d", holderPID); !strings.Contains(err.Error(), want) {
+		t.Errorf("ErrLockBusy says %q, want it to name the holder (%q)", err, want)
 	}
 	if took := time.Since(started); took > 5*time.Second {
 		t.Errorf("LockWait<0 waited %s; it must not wait at all", took)
