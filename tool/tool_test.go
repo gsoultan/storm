@@ -486,23 +486,30 @@ func readTree(t *testing.T, dir string) string {
 	return b.String()
 }
 
-// storm.SQL is safe because every declared statement is PREPAREd against a real
-// PostgreSQL before it can run — that check is what the generated allow-list is
-// built from. There is no MySQL equivalent, so generating for MySQL with raw
-// queries registered must refuse rather than ship them unchecked.
-func TestCLI_RawQueriesRefuseANonPostgresDialect(t *testing.T) {
+// storm.SQL is safe because every declared statement is checked by a real
+// server of the TARGET's kind before it can run — that check is what the
+// generated allow-list is built from. SQLite and Oracle have no such check in
+// storm yet, so generating for them with raw queries registered must refuse
+// rather than ship them unchecked. MySQL has one now, and it wants a MySQL
+// server: handed a PostgreSQL DSN it says so instead of refusing the dialect.
+func TestCLI_RawQueriesRefuseADialectWithNoServerCheck(t *testing.T) {
 	withModels(t, []any{&portableUser{}})
 	prev := RawQueries
 	RawQueries = testmodel.Queries()
 	t.Cleanup(func() { RawQueries = prev })
 
 	dir := filepath.Join(moduleScratch(t, "cliraw"), "store")
-	err := run([]string{"generate", "-dialect", "mysql", dir})
+	err := run([]string{"generate", "-dialect", "sqlite", dir})
 	if err == nil {
-		t.Fatal("raw queries were generated for MySQL without being checked anywhere")
+		t.Fatal("raw queries were generated for SQLite without being checked anywhere")
 	}
 	if !strings.Contains(err.Error(), "unchecked") {
 		t.Errorf("the refusal does not say what the risk is: %v", err)
+	}
+
+	err = run([]string{"generate", "-dialect", "mysql", "-dsn", "postgres://u:p@h/db", dir})
+	if err == nil || !strings.Contains(err.Error(), "mysql://") {
+		t.Errorf("MySQL raw queries against a PostgreSQL DSN: want a refusal naming mysql://, got %v", err)
 	}
 }
 

@@ -60,9 +60,10 @@ The milestone table below is history as well as plan. As of **v2.1.2**
   hooks, `storm.sum`, down migrations, `-replay` and online constraints
   (v1.12.2); a hardening audit with fuzzers over every decoder (v1.12.2).
 - **The escape hatch is uneven across targets.** `storm.SQL` declarations are
-  validated by a server of the target's kind on PostgreSQL and SQL Server
-  only; on MySQL, MariaDB, SQLite and Oracle `storm generate` refuses them.
-  Oracle's second exit criterion in STABILITY.md is exactly this check.
+  validated by a server of the target's kind on PostgreSQL, SQL Server, and
+  (unreleased) MySQL and MariaDB; on SQLite and Oracle `storm generate`
+  refuses them. Oracle's second exit criterion in STABILITY.md is exactly
+  this check.
 - **What decides what comes next:** a second production adopter, especially
   on MySQL, and what they hit first. Feature work after the launch follows
   that feedback rather than this table.

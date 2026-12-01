@@ -14,7 +14,39 @@ a release note that cannot be checked is marketing.
 
 ## Unreleased
 
-Nothing yet.
+### Added: `storm.SQL` on MySQL and MariaDB
+
+`storm generate -dialect mysql` (or `mariadb`) used to refuse any registered
+`storm.SQL` or `storm.SQLExec` declaration, because storm had no server-side
+check for those targets and the escape hatch's safety is that a server of the
+target's own kind types every statement. It has one now.
+
+- **Validation.** `-dsn mysql://user:pass@host:3306/db` (or `mariadb://`).
+  The model is applied to a scratch database, `storm_sqlcheck_<pid>`, which is
+  dropped afterwards, and every declaration is described there with
+  `COM_STMT_PREPARE`: parameter count and result columns, nothing executed.
+  `-raw-schema live` validates against the named database as it is. The
+  account needs CREATE and DROP for the scratch database.
+- **Argument count.** A `?` has no ordinal, so the text cannot say how many
+  arguments a call takes. The generator records the server's count with the
+  new `storm.RegisterStatementArgs`, and a call is held to it. `?` is not
+  counted from text anywhere, because on PostgreSQL it is a jsonb operator.
+- **Types.** Integers, floats, `DECIMAL`, text, `BINARY(16)` as a UUID, other
+  binary as bytes, `JSON`, `DATETIME`/`TIMESTAMP`, `DATE` and `TIME`. A
+  one-byte `TINYINT` that is not `TINYINT(1)`, and any `UNSIGNED` integer, are
+  refused at generate time naming the cast, because decoding them as the
+  signed type they would land in reads the wrong width or overflows.
+- **`runtime/mydrv`:** `Conn.Describe` reports a statement's shape without
+  running it, and closes the handle it made.
+- **Proof.** `tool/mytool`'s live tests generate a package from three
+  declarations, write rows, read them back through the generated scanners on
+  MySQL 8.4 and MariaDB 11.4, and check a call one argument short is refused.
+
+### Fixed
+
+- `TestPreparedStatementCacheIsBounded` counted prepared statements across the
+  whole server, so other packages' live tests could push it over its limit.
+  It counts its own session now, and runs on MariaDB as well.
 
 ## v2.1.2 — 2026-11-30
 

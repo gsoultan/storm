@@ -250,17 +250,18 @@ func goTypeName(t reflect.Type) string {
 // fieldKind reads a result column's type, whichever way its back end reports
 // one.
 func fieldKind(d Dialect, f RawField) (kind, string) {
-	if d == DialectMSSQL {
+	switch d {
+	case DialectMSSQL:
 		return tdsKind(f.SQLType)
+	case DialectMySQL, DialectMariaDB:
+		return myKind(f.SQLType)
 	}
 	return oidKind(f.OID)
 }
 
 func goTypeOf(d Dialect, f RawField) string {
-	if d == DialectMSSQL {
-		return tdsGoType(f.SQLType)
-	}
-	return oidGoType(f.OID)
+	k, _ := fieldKind(d, f)
+	return goTypeForKind(k)
 }
 
 // tdsKind maps a SQL Server type NAME onto a storm kind.
@@ -313,11 +314,58 @@ func tdsKind(name string) (kind, string) {
 	return kindUnsupported, name
 }
 
-// tdsGoType is the field a caller should declare for a result column, named in
-// the error that says the field is missing or the wrong type.
-func tdsGoType(name string) string {
-	k, _ := tdsKind(name)
-	return goTypeForKind(k)
+// myKind maps a MySQL or MariaDB result column onto a storm kind.
+//
+// The name is the one tool/mytool spells from the column definition
+// COM_STMT_PREPARE returns — "bigint", "varchar", "binary(16)", "tinyint(1)",
+// with " unsigned" appended when the flag is set — so an error quotes
+// something a reader can match against their DDL.
+//
+// The mapping is myddl's in reverse, and it is only as wide as the decoders:
+// a column is a kind only when runtime/mydec reads its BINARY wire form as
+// that kind. TINYINT is one byte on the wire and storm has no one-byte
+// integer, and an UNSIGNED integer can exceed the signed type it would land
+// in, so both are refused with the cast that fixes them rather than decoded
+// from the wrong width.
+func myKind(name string) (kind, string) {
+	switch name {
+	case "tinyint(1)":
+		// MySQL's BOOLEAN, and what myddl writes for a bool.
+		return kindBool, name
+	case "smallint", "year":
+		return kindInt2, name
+	case "mediumint", "int":
+		// MEDIUMINT is three bytes on disk and four on the wire.
+		return kindInt4, name
+	case "bigint":
+		return kindInt8, name
+	case "float":
+		return kindFloat4, name
+	case "double":
+		return kindFloat8, name
+	case "decimal":
+		return kindNumeric, name
+	case "char", "varchar", "tinytext", "text", "mediumtext", "longtext", "enum", "set":
+		return kindText, name
+	case "binary(16)":
+		// What myddl writes for a uuid. A BINARY(16) that holds something
+		// else is still sixteen bytes, and reads as a [16]byte.
+		return kindUUID, name
+	case "json":
+		return kindJSONB, name
+	case "datetime", "timestamp":
+		// An instant read as UTC, as the model path reads DATETIME(6).
+		return kindTimestamptz, name
+	case "date":
+		return kindDate, name
+	case "time":
+		return kindTimeOfDay, name
+	}
+	if strings.HasPrefix(name, "binary") || name == "varbinary" ||
+		strings.HasSuffix(name, "blob") {
+		return kindBytes, name
+	}
+	return kindUnsupported, name
 }
 
 func oidKind(oid uint32) (kind, string) {
@@ -366,13 +414,6 @@ func oidKind(oid uint32) (kind, string) {
 		return kindDecimalArray, "numeric[]"
 	}
 	return kindUnsupported, fmt.Sprintf("oid %d", oid)
-}
-
-// oidGoType is the Go type a column decodes to, for error messages and
-// suggested fixes.
-func oidGoType(oid uint32) string {
-	k, _ := oidKind(oid)
-	return goTypeForKind(k)
 }
 
 // goTypeForKind is the Go type a result column of this kind lands in.
@@ -435,7 +476,7 @@ func goTypeForKind(k kind) string {
 
 // emitRawScanners writes one scanner per row type plus the init that registers
 // them.
-func (g *gen) emitRawScanners(scanners []RawScanner, statements []string) {
+func (g *gen) emitRawScanners(scanners []RawScanner, statements []string, args map[string]int) {
 	if len(scanners) == 0 && len(statements) == 0 {
 		return
 	}
@@ -452,6 +493,10 @@ func (g *gen) emitRawScanners(scanners []RawScanner, statements []string) {
 		g.p("\tstorm.RegisterScanner(scan%s)", rs.TypeName)
 	}
 	for _, sql := range statements {
+		if n, ok := args[sql]; ok {
+			g.p("\tstorm.RegisterStatementArgs(%s, %d)", goStringLit(sql), n)
+			continue
+		}
 		g.p("\tstorm.RegisterStatement(%s)", goStringLit(sql))
 	}
 	g.p("}")

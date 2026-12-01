@@ -46,7 +46,7 @@ answers do not is widened, and named here.
 | `migrate.Auto` | yes | **PostgreSQL-only** | MySQL DDL is not transactional, so the one-transaction guarantee automigrate is built on does not exist. Use `storm ddl -dialect …` with your own tool |
 | `storm.AnyRef` discriminator | `varchar(64)` | `varchar(64)` | It holds a table name, which is bounded — and an unbounded one cannot be indexed here without a key length, while PostgreSQL refuses a prefix index |
 | `HasAnyKey` / `HasAllKeys` | `?\|` and `?&` | `JSON_OVERLAPS` / `JSON_CONTAINS` over `JSON_KEYS` | No such operators. One bound value either way, so the statement's shape does not depend on how many keys were asked for. The value is not cast: MariaDB has no `CAST(… AS JSON)` |
-| `storm.SQL` escape hatch | validated by PREPARE | **refused** | The allow-list is built by PREPAREing against a real PostgreSQL. Generating for MySQL with raw queries registered would ship them unchecked |
+| `storm.SQL` escape hatch | validated by PREPARE | validated by `COM_STMT_PREPARE` | The server reports the parameter count and every result column's type without running anything. `?` carries no ordinal, so the argument count a call must pass is the server's, recorded by the generator with `storm.RegisterStatementArgs`, not a scan of the text. A column storm would decode at the wrong width — `TINYINT` other than `TINYINT(1)`, or anything `UNSIGNED` — is refused with the cast that fixes it. MariaDB's `JSON` is `LONGTEXT`, so it reads into a `string` |
 
 ## What differs on SQL Server, and why
 

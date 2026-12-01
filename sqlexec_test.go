@@ -58,3 +58,27 @@ func TestSQLExec_ArgCountAndPassThrough(t *testing.T) {
 		t.Fatalf("statement did not pass through verbatim: %q %v", ex.sql, ex.args)
 	}
 }
+
+// A MySQL statement's `?` carries no ordinal, so its argument count is the one
+// the generator recorded from the server, not a scan of the text — which
+// would find none. And a `?` is not counted on PostgreSQL, where it is a
+// jsonb operator: a statement registered the old way keeps its scanned count.
+func TestRegisterStatementArgsSetsTheCountForBarePlaceholders(t *testing.T) {
+	const sql = "DELETE FROM t WHERE a = ? AND b = ? AND c <> '?'"
+	del := storm.SQLExec(sql)
+	storm.RegisterStatementArgs(sql, 2)
+	ex := &execRecorder{}
+	if _, err := del.Exec(context.Background(), ex); err == nil {
+		t.Fatal("no arguments for two server-counted placeholders must fail")
+	}
+	if _, err := del.Exec(context.Background(), ex, "x", "y"); err != nil {
+		t.Fatalf("two arguments: %v", err)
+	}
+
+	const pg = `DELETE FROM t WHERE doc ? 'k' AND id = $1`
+	q := storm.SQLExec(pg)
+	storm.RegisterStatement(pg)
+	if _, err := q.Exec(context.Background(), ex, int64(1)); err != nil {
+		t.Fatalf("a jsonb ? counted as a placeholder: %v", err)
+	}
+}
