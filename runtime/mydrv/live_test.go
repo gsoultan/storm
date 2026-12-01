@@ -257,16 +257,31 @@ func TestTransactionIsPinnedAndIsolated(t *testing.T) {
 // The statement cache is keyed by SQL TEXT, which is not a closed set. Without a
 // bound, a query whose text varies exhausts the server's max_prepared_stmt_count
 // and every prepare on the server starts failing — including other clients'.
+//
+// The count is this SESSION's: Com_stmt_prepare minus Com_stmt_close, both
+// session-scoped on MySQL and MariaDB. It was the server-wide
+// Prepared_stmt_count, which every other package's live tests move too when
+// `go test ./...` runs them in parallel against the same server — so the test
+// failed now and then on a driver that was evicting correctly.
 func TestPreparedStatementCacheIsBounded(t *testing.T) {
-	cfg := config(t)
-	cfg.MaxPreparedStmts = 8
+	t.Run("mysql", func(t *testing.T) { preparedStatementCacheIsBounded(t, config(t)) })
+	t.Run("mariadb", func(t *testing.T) { preparedStatementCacheIsBounded(t, mariaConfig(t)) })
+}
+
+func preparedStatementCacheIsBounded(t *testing.T, cfg mydrv.Config) {
+	const bound, texts = 8, 200
+	cfg.MaxPreparedStmts = bound
 	c, err := mydrv.Open(context.Background(), cfg)
 	if err != nil {
 		t.Skipf("no server: %v", err)
 	}
 	defer c.Close()
-	before := one(t, c, "SHOW GLOBAL STATUS LIKE 'Prepared_stmt_count'")
-	for i := 0; i < 200; i++ {
+	openStmts := func() int {
+		return atoi(one(t, c, "SHOW SESSION STATUS LIKE 'Com_stmt_prepare'")) -
+			atoi(one(t, c, "SHOW SESSION STATUS LIKE 'Com_stmt_close'"))
+	}
+	before := openStmts()
+	for i := 0; i < texts; i++ {
 		r, err := c.Query(context.Background(),
 			"SELECT CAST("+itoa(i)+" AS CHAR) /* distinct text */", nil)
 		if err != nil {
@@ -274,11 +289,18 @@ func TestPreparedStatementCacheIsBounded(t *testing.T) {
 		}
 		r.Close()
 	}
-	after := one(t, c, "SHOW GLOBAL STATUS LIKE 'Prepared_stmt_count'")
-	// The bound is 8 plus the two SHOW statements; anything near 200 means the
-	// cache never evicted.
-	if atoi(after)-atoi(before) > 20 {
-		t.Fatalf("prepared statements went %s -> %s over 200 distinct texts", before, after)
+	after := openStmts()
+	// The cache holds at most `bound`, and the two SHOW texts are among the
+	// statements it may hold, so the session can gain no more than `bound`
+	// open statements. Anything near 200 means the cache never evicted.
+	if after-before > bound {
+		t.Fatalf("this session's open prepared statements went %d -> %d over %d distinct texts; the cache bound is %d",
+			before, after, texts, bound)
+	}
+	// And the counters must have moved: a cache that never prepared would
+	// pass the check above for the wrong reason.
+	if got := atoi(one(t, c, "SHOW SESSION STATUS LIKE 'Com_stmt_prepare'")); got < texts {
+		t.Fatalf("Com_stmt_prepare is %d after %d distinct texts: the statements were not prepared, so the bound was never exercised", got, texts)
 	}
 }
 
