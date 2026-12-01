@@ -1,6 +1,6 @@
 ---
 tags: [storm, plan, milestones]
-updated: 2026-11-19
+updated: 2026-12-01
 status: adopted
 ---
 
@@ -35,21 +35,34 @@ they are called out here so the override is deliberate.
    differences (embed vs join) are declared, never inferred.
    → [[adr/0004-mongodb-as-backend]]
 
-## Where things stand (2026-11-19)
+## Where things stand (2026-12-01)
 
-The milestone table below is history as well as plan. As of **v1.12.2**
-(tagged 2026-11-08), M0–M12 are all through their gates:
+The milestone table below is history as well as plan. As of **v2.1.2**
+(tagged 2026-11-30), M0–M12 are all through their gates:
 
-- **Shipped back ends:** PostgreSQL (v1.0), MySQL 8.4 and MariaDB 11.4,
-  SQL Server 2022, MongoDB 7 (v1.12.0). Oracle runs live in CI against
-  Oracle 23 Free (`.github/workflows/oracle-spike.yml`) and stays
-  experimental until it meets the bar in [STABILITY.md](STABILITY.md).
+- **Shipped back ends:** PostgreSQL (v1.0, on caduceus since v2.0.0),
+  MySQL 8.4 and MariaDB 11.4, SQL Server 2022, MongoDB 7 (v1.12.0) and
+  SQLite 3.45+ (v2.1.0). Oracle runs live in CI against Oracle 23 Free
+  (`.github/workflows/oracle-spike.yml`) and stays experimental until it meets
+  the bar in [STABILITY.md](STABILITY.md).
+- **v2.0.0 (2026-11-27)** replaced pgx with
+  [caduceus](https://github.com/gsoultan/caduceus) as the PostgreSQL driver,
+  so the module path is `github.com/gsoultan/storm/v2`. The same window added
+  full-text search on MySQL and MariaDB, a migration differ that covers every
+  schema change in an order the server accepts, and a guard against dropping
+  a column by accident.
+- **v2.1.x** added SQLite as a fifth SQL target, then the fixes that let
+  gateon's existing PostgreSQL and SQLite schemas be adopted (timestamp
+  without time zone, SQLite label differences, imports that compile), and a
+  migration lock that names the session holding it.
 - **Also shipped since v1.10:** a Redis query result cache (experimental,
   v1.12.0); `storm watch` and `Rows`/`List` (v1.11.0); statement and lifecycle
   hooks, `storm.sum`, down migrations, `-replay` and online constraints
   (v1.12.2); a hardening audit with fuzzers over every decoder (v1.12.2).
-- **Release discipline:** v1.12.2 added API in a patch release. The next
-  release that adds anything is **v1.13.0**, per STABILITY.md.
+- **The escape hatch is uneven across targets.** `storm.SQL` declarations are
+  validated by a server of the target's kind on PostgreSQL and SQL Server
+  only; on MySQL, MariaDB, SQLite and Oracle `storm generate` refuses them.
+  Oracle's second exit criterion in STABILITY.md is exactly this check.
 - **What decides what comes next:** a second production adopter, especially
   on MySQL, and what they hit first. Feature work after the launch follows
   that feedback rather than this table.

@@ -1,6 +1,6 @@
 ---
 tags: [storm, releases]
-updated: 2026-11-27
+updated: 2026-12-01
 ---
 
 # Changelog
@@ -13,6 +13,26 @@ Every entry names what changed and — where it matters — what it cost, becaus
 a release note that cannot be checked is marketing.
 
 ## Unreleased
+
+Nothing yet.
+
+## v2.1.2 — 2026-11-30
+
+### Changed: a stuck migration lock names its holder
+
+- **`migrate.Auto` says which session holds the advisory lock** when it first
+  logs that it is waiting and when it gives up: process id, application name,
+  client address, when it connected and its state, read from `pg_locks` and
+  `pg_stat_activity`. A stale lock — a pooler keeping a server connection, a
+  connection the server has not noticed is gone, another replica — can be
+  found and ended instead of guessed at. Best effort: nothing is added when
+  the session cannot be seen.
+
+## v2.1.1 — 2026-11-29
+
+- **caduceus v0.2.0 is required**, by the root module and by
+  `internal/sqlitecheck`, so the adapter's suite runs the driver an adopter
+  builds.
 
 ### Fixed: an existing schema can now be adopted
 
