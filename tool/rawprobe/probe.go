@@ -21,8 +21,49 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/gsoultan/storm/v2"
 	"github.com/gsoultan/storm/v2/codegen"
 )
+
+// Check runs every declaration on c, the connection a target's tool has
+// pointed at its scratch or live schema, and returns a scanner per row type,
+// every statement that ran, and the parameter count of each. scope names that
+// schema in an error.
+func Check(ctx context.Context, c *sql.Conn, decls []storm.RawDecl, d codegen.Dialect,
+	scope string) ([]codegen.RawScanner, []string, map[string]int, error) {
+
+	var scanners []codegen.RawScanner
+	var stmts []string
+	args := map[string]int{}
+	for _, decl := range decls {
+		rt, text := storm.DeclOf(decl)
+		name := "storm.SQLExec"
+		if rt != nil {
+			name = "storm.SQL[" + rt.Name() + "]"
+		}
+		fields, n, err := Describe(ctx, c, text)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("%s does not prepare against the %s schema:\n  %w",
+				name, scope, err)
+		}
+		stmts = append(stmts, text)
+		args[text] = n
+		if rt == nil {
+			if len(fields) > 0 {
+				return nil, nil, nil, fmt.Errorf(
+					"%s returns %d column(s) — use storm.SQL[T] to read them, or make the "+
+						"statement return nothing", name, len(fields))
+			}
+			continue
+		}
+		rs, err := codegen.ResolveRawScannerFor(rt, rt.PkgPath(), fields, d)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("%s: %w", name, err)
+		}
+		scanners = append(scanners, rs)
+	}
+	return scanners, stmts, args, nil
+}
 
 // paramCount prepares the statement through the driver's own interface, which
 // is the only place database/sql lets the bind count out. -1 means the driver

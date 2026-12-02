@@ -91,37 +91,7 @@ func PrepareRaw(ctx context.Context, dsn string, model *schema.Schema, decls []s
 		}
 	}
 
-	var scanners []codegen.RawScanner
-	var stmts []string
-	args := map[string]int{}
-	for _, d := range decls {
-		rt, text := storm.DeclOf(d)
-		name := "storm.SQLExec"
-		if rt != nil {
-			name = "storm.SQL[" + rt.Name() + "]"
-		}
-		fields, n, err := rawprobe.Describe(ctx, c, text)
-		if err != nil {
-			return nil, nil, nil, fmt.Errorf("%s does not prepare against the %s schema:\n  %w",
-				name, scope, err)
-		}
-		stmts = append(stmts, text)
-		args[text] = n
-		if rt == nil {
-			if len(fields) > 0 {
-				return nil, nil, nil, fmt.Errorf(
-					"%s returns %d column(s) — use storm.SQL[T] to read them, or make the "+
-						"statement return nothing", name, len(fields))
-			}
-			continue
-		}
-		rs, err := codegen.ResolveRawScannerFor(rt, rt.PkgPath(), fields, codegen.DialectSQLite)
-		if err != nil {
-			return nil, nil, nil, fmt.Errorf("%s: %w", name, err)
-		}
-		scanners = append(scanners, rs)
-	}
-	return scanners, stmts, args, nil
+	return rawprobe.Check(ctx, c, decls, codegen.DialectSQLite, scope)
 }
 
 // copyDatabase copies the database file, and its WAL when there is one, to a
