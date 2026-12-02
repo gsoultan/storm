@@ -1,6 +1,6 @@
 ---
 tags: [storm, stability, semver]
-updated: 2026-11-27
+updated: 2026-12-02
 status: adopted at v0.x — the commitments below bind from v1.0.0
 ---
 
@@ -111,8 +111,8 @@ impossible; mixed-version generated trees are not a supported state.
   It leaves experimental when two things are true. First, its gate has been
   green on every push for two consecutive minor releases. Second, `storm.SQL`
   declarations are validated against an Oracle server, the way PostgreSQL's
-  and SQL Server's are validated against theirs. That one is met on main
-  (unreleased): `tool/oratool` checks each declaration against Oracle and
+  and SQL Server's are validated against theirs. That one is met as of
+  v2.2.0: `tool/oratool` checks each declaration against Oracle and
   `internal/oraclespike` runs the generated scanners. The minor that meets
   both says so in the CHANGELOG and removes this entry.
 
