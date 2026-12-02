@@ -1,6 +1,6 @@
 ---
 tags: [storm, plan, milestones]
-updated: 2026-12-01
+updated: 2026-12-02
 status: adopted
 ---
 
@@ -35,10 +35,10 @@ they are called out here so the override is deliberate.
    differences (embed vs join) are declared, never inferred.
    → [[adr/0004-mongodb-as-backend]]
 
-## Where things stand (2026-12-01)
+## Where things stand (2026-12-02)
 
-The milestone table below is history as well as plan. As of **v2.1.2**
-(tagged 2026-11-30), M0–M12 are all through their gates:
+The milestone table below is history as well as plan. As of **v2.2.0**
+(2026-12-02), M0–M12 are all through their gates:
 
 - **Shipped back ends:** PostgreSQL (v1.0, on caduceus since v2.0.0),
   MySQL 8.4 and MariaDB 11.4, SQL Server 2022, MongoDB 7 (v1.12.0) and
@@ -59,7 +59,7 @@ The milestone table below is history as well as plan. As of **v2.1.2**
   v1.12.0); `storm watch` and `Rows`/`List` (v1.11.0); statement and lifecycle
   hooks, `storm.sum`, down migrations, `-replay` and online constraints
   (v1.12.2); a hardening audit with fuzzers over every decoder (v1.12.2).
-- **The escape hatch is checked on every SQL target (unreleased).**
+- **v2.2.0 checks the escape hatch on every SQL target.**
   `storm.SQL` declarations are validated by an engine of the target's kind on
   PostgreSQL and SQL Server, and now on MySQL, MariaDB, SQLite and Oracle.
   That meets Oracle's second exit criterion in STABILITY.md; the first (two

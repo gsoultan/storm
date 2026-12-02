@@ -1,6 +1,6 @@
 ---
 tags: [storm, releases]
-updated: 2026-12-01
+updated: 2026-12-02
 ---
 
 # Changelog
@@ -23,6 +23,8 @@ sent for; a server's login message can no longer make the client allocate a
 gigabyte; a malformed array is an error instead of a panic; and a
 `database/sql` `driver.Valuer` passed as a parameter is now called. The new
 MySQL, SQL Server and ClickHouse drivers in that release are not used by storm.
+
+## v2.2.0 — 2026-12-02
 
 ### Added: `storm.SQL` on MySQL and MariaDB
 
