@@ -277,6 +277,32 @@ soft-delete unique through a real driver.
 | `storm diff` / `storm verify` | **work** — migrate's Oracle half |
 | `storm verify -pending` | refuses — see below |
 | `storm explain` / `storm watch` | refuse — no Oracle plan reader |
+| `storm.SQL` / `storm.SQLExec` | **validated** — see below (unreleased) |
+
+### `storm.SQL` is checked by running it
+
+Oracle has no descriptor a `database/sql` driver exposes, so
+`tool/rawprobe` runs each declared statement inside a transaction that is
+rolled back, every bind NULL (then zero, when NULL is refused), and reads the
+result columns off the rows. go-ora does not report a bind count either, so
+the count is found by asking: a run one bind short is `ORA-01008`, and the
+first run that is not is the count, recorded with
+`storm.RegisterStatementArgs` as MySQL's is.
+
+What go-ora reports is thinner than any other target. An expression, an
+unconstrained `NUMBER` and a `BOOLEAN` all read as `NUMBER(38,255)`, and a
+`NUMBER(19)` is every integer width at once, so a column names the KINDS it
+can faithfully land in and the row field picks among them, as on SQLite. A
+field outside that set is refused naming Oracle's type (`VARCHAR2`, `CLOB`,
+`NUMBER(12,2)`), not the driver's.
+
+`-raw-schema model` applies the model to a scratch USER,
+`STORM_SQLCHECK_<pid>`, with `CURRENT_SCHEMA` pointed at it, and drops it with
+`CASCADE` afterwards: Oracle's DDL commits as it runs, so a transaction cannot
+be the scratch namespace. That needs `CREATE USER`, `DROP USER` and
+`CREATE ANY TABLE`. An application account without them checks with
+`-raw-schema live`, against its own schema as it is; nothing a statement does
+there survives the rollback.
 
 ### It reads a different side of the port
 
@@ -383,6 +409,7 @@ migrated and re-diffed, and the CLI migrates a file end to end.
 | `storm diff` / `storm verify` | work: `-dsn` is the database file's path |
 | `storm verify -pending` | works: the migrations replay into an in-memory database |
 | `storm explain` / `storm watch` | refuse: no SQLite plan reader yet |
+| `storm.SQL` / `storm.SQLExec` | validated (unreleased): see below |
 
 At run time, open the database with `sqlitedrv.DSN(path)` and hand
 `sqlitedrv.NewPool(db)` to the generated package:
@@ -403,6 +430,19 @@ The DSN matters. It turns on foreign key enforcement (SQLite's default is
 off), makes `LIKE` case-sensitive as it is on PostgreSQL, sets a busy timeout,
 starts every transaction with `BEGIN IMMEDIATE` so two writers queue instead
 of deadlocking, and puts a file database in WAL mode.
+
+`storm.SQL` declarations are checked by the driver the program links. With
+`-raw-schema model` (the default) the model is built in an in-memory
+database; with `-raw-schema live -dsn app.db`, against a temporary COPY of the
+file and its WAL, so nothing a statement does reaches the original. Each
+statement runs inside a rolled-back transaction with every parameter NULL,
+because SQLite reports a column's declared type only from a statement that
+has stepped. The parameter count is found the same way, since
+modernc.org/sqlite does not report it, and is recorded with
+`storm.RegisterStatementArgs`. Types are storage classes, so a column names
+the kinds its affinity can hold and the row field picks among them: an
+`INTEGER` reads into any integer width or a `bool`, and an expression, which
+SQLite never types, takes whatever its field asks for.
 
 ### What differs, and why
 

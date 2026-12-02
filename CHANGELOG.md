@@ -42,6 +42,38 @@ target's own kind types every statement. It has one now.
   declarations, write rows, read them back through the generated scanners on
   MySQL 8.4 and MariaDB 11.4, and check a call one argument short is refused.
 
+### Added: `storm.SQL` on SQLite and Oracle
+
+With that, every SQL target checks the escape hatch at generate time; MongoDB,
+which has no SQL, still refuses it.
+
+- **How.** Neither target's `database/sql` driver exposes a descriptor, so the
+  new `tool/rawprobe` runs each statement inside a transaction that is rolled
+  back, every parameter NULL (zero if NULL is refused), and reads the result
+  columns off the rows. Neither driver reports a bind count, so the count is
+  found by running one short until the driver stops refusing, and recorded
+  with `storm.RegisterStatementArgs`.
+- **SQLite.** `-raw-schema model` builds the model in memory; `-raw-schema
+  live -dsn app.db` checks against a temporary copy of the file, so nothing a
+  statement does reaches the original.
+- **Oracle.** `-raw-schema model` applies the model to a scratch user,
+  `STORM_SQLCHECK_<pid>`, dropped with `CASCADE` afterwards, which needs
+  `CREATE USER`; an application account uses `-raw-schema live`. This meets
+  the second of Oracle's two exit criteria in docs/STABILITY.md. The entry
+  stays until a release meets both.
+- **Types.** Both targets report less than a descriptor would. SQLite types
+  are storage classes and an expression has none; go-ora reports an
+  expression, a bare `NUMBER` and a `BOOLEAN` alike as `NUMBER(38,255)`. So a
+  column names the kinds it can faithfully land in and the row field picks
+  among them; a field outside them is refused naming the column's type.
+- **Runtime.** `storm.RegisterValueScanner` registers a scanner over decoded
+  values, which is what a generated SQLite or Oracle package emits for a
+  `storm.SQL[T]`, and `Query` reads value rows for it.
+- **Proof.** `internal/sqlitecheck` and `internal/oraclespike` generate a
+  package from three declarations, write rows, read them back through the
+  generated scanners, run the exec, and check a call one argument short is
+  refused.
+
 ### Fixed
 
 - `TestPreparedStatementCacheIsBounded` counted prepared statements across the

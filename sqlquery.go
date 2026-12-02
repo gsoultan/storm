@@ -60,9 +60,10 @@ type SQLQuery[T any] struct {
 
 	// ok caches the declared check. The lookup is a mutex and a map, so it
 	// happens once per declaration and never on the warm path.
-	ok   atomic.Bool
-	reg  atomic.Int32 // the generator's argument count plus one; 0 is none
-	scan atomic.Pointer[func([][]byte, *T, *runtime.Slab) error]
+	ok    atomic.Bool
+	reg   atomic.Int32 // the generator's argument count plus one; 0 is none
+	scan  atomic.Pointer[func([][]byte, *T, *runtime.Slab) error]
+	vscan atomic.Pointer[func([]any, *T, *runtime.Slab) error]
 }
 
 // SQL declares a raw query returning rows of T.
@@ -82,12 +83,15 @@ func (q *SQLQuery[T]) Query(ctx context.Context, ex runtime.Executor, args ...an
 	if n := argCount(q.nArg, &q.reg); len(args) != n {
 		return nil, fmt.Errorf("storm: query wants %d argument(s), got %d", n, len(args))
 	}
-	scan := q.scanner()
-	if scan == nil {
+	scan, vscan := q.scanner()
+	if scan == nil && vscan == nil {
 		var zero T
 		return nil, fmt.Errorf(
 			"storm: no scanner generated for %T — run 'storm generate' with this query registered",
 			zero)
+	}
+	if vscan != nil {
+		return queryValues(ctx, ex, q.sql, args, vscan)
 	}
 
 	rows, err := ex.Query(ctx, q.sql, args)
@@ -101,6 +105,29 @@ func (q *SQLQuery[T]) Query(ctx context.Context, ex runtime.Executor, args ...an
 	for rows.Next() {
 		out = append(out, *new(T))
 		if err := scan(rows.RawValues(), &out[len(out)-1], &sl); err != nil {
+			return nil, err
+		}
+	}
+	return out, rows.Err()
+}
+
+// queryValues is Query for a package generated for a value-shaped target —
+// SQLite and Oracle — whose driver has decoded every column before storm sees
+// it. Which of the two shapes runs was decided by the generator, which
+// registered one kind of scanner or the other; nothing here asks the dialect.
+func queryValues[T any](ctx context.Context, ex runtime.Executor, sql string, args []any,
+	scan func([]any, *T, *runtime.Slab) error) ([]T, error) {
+	rows, err := runtime.AsValueRows(ex.Query(ctx, sql, args))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var sl runtime.Slab
+	var out []T
+	for rows.Next() {
+		out = append(out, *new(T))
+		if err := scan(rows.Values(), &out[len(out)-1], &sl); err != nil {
 			return nil, err
 		}
 	}
@@ -180,9 +207,13 @@ func DeclOf(d RawDecl) (reflect.Type, string) { rt, s, _, _ := d.decl(); return 
 // reason this is reachable from outside the package.
 func ArgsOf(d RawDecl) int { _, _, n, _ := d.decl(); return n }
 
-func (q *SQLQuery[T]) scanner() func([][]byte, *T, *runtime.Slab) error {
+func (q *SQLQuery[T]) scanner() (func([][]byte, *T, *runtime.Slab) error,
+	func([]any, *T, *runtime.Slab) error) {
 	if p := q.scan.Load(); p != nil {
-		return *p
+		return *p, nil
+	}
+	if p := q.vscan.Load(); p != nil {
+		return nil, *p
 	}
 	// First call: one registry lookup, then cached. The warm path above is an
 	// atomic load and nothing else.
@@ -191,11 +222,17 @@ func (q *SQLQuery[T]) scanner() func([][]byte, *T, *runtime.Slab) error {
 	fn, ok := scanners[reflect.TypeOf(zero)]
 	scanMu.Unlock()
 	if !ok {
-		return nil
+		return nil, nil
 	}
-	typed := fn.(func([][]byte, *T, *runtime.Slab) error)
-	q.scan.Store(&typed)
-	return typed
+	switch typed := fn.(type) {
+	case func([][]byte, *T, *runtime.Slab) error:
+		q.scan.Store(&typed)
+		return typed, nil
+	case func([]any, *T, *runtime.Slab) error:
+		q.vscan.Store(&typed)
+		return nil, typed
+	}
+	return nil, nil
 }
 
 var (
@@ -207,6 +244,16 @@ var (
 // row type: two queries sharing a row type share its scanner, which is safe
 // because the generator validated both against the same descriptor shape.
 func RegisterScanner[T any](fn func([][]byte, *T, *runtime.Slab) error) {
+	var zero T
+	scanMu.Lock()
+	scanners[reflect.TypeOf(zero)] = fn
+	scanMu.Unlock()
+}
+
+// RegisterValueScanner is RegisterScanner for a package generated for a
+// value-shaped target — SQLite and Oracle — whose rows are runtime.ValueRows:
+// the driver has decoded each column, and the scanner reads []any.
+func RegisterValueScanner[T any](fn func([]any, *T, *runtime.Slab) error) {
 	var zero T
 	scanMu.Lock()
 	scanners[reflect.TypeOf(zero)] = fn

@@ -485,5 +485,7 @@ it were:
   targets now (`storm generate -dialect mysql`, `runtime/mydrv`; ADR-0007 is
   history). What is not built for them is `storm import`, `diff`, `verify` and
   `explain`. `storm.SQL` declarations are validated against a MySQL or
-  MariaDB server at generate time, with `-dsn mysql://user:pass@host/db`.
+  MariaDB server at generate time, with `-dsn mysql://user:pass@host/db`;
+  on SQLite against the linked driver, and on Oracle against a server with
+  `-dsn oracle://user:pass@host:1521/service`.
   See [[DIALECTS]].

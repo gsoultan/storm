@@ -413,8 +413,9 @@ func run(args []string) error {
 			// own kind types every declared statement before it reaches the
 			// allow-list. PostgreSQL does that through PREPARE, SQL Server
 			// through sp_describe_first_result_set, and MySQL and MariaDB
-			// through COM_STMT_PREPARE. SQLite and Oracle have no such check
-			// in storm yet.
+			// through COM_STMT_PREPARE, and SQLite and Oracle through the
+			// linked driver against a scratch schema (tool/rawprobe). MongoDB
+			// has no SQL to check.
 			//
 			// Validating one dialect's SQL against another would accept text
 			// that fails on the target, which is worse than refusing.
@@ -639,6 +640,10 @@ func prepareRawFor(d codegen.Dialect, dsn string, model *schema.Schema,
 	case codegen.DialectMySQL, codegen.DialectMariaDB:
 		r, err := mytool.PrepareRaw(dsn, d, model, RawQueries, against == RawAgainstModel)
 		return r.Scanners, r.Statements, r.Args, err
+	case codegen.DialectSQLite:
+		return litetool.PrepareRaw(context.Background(), dsn, model, RawQueries, against == RawAgainstModel)
+	case codegen.DialectOracle:
+		return oratool.PrepareRaw(context.Background(), dsn, model, RawQueries, against == RawAgainstModel)
 	}
 	sc, st, err := prepareRawQueries(dsn, model, against)
 	return sc, st, nil, err
@@ -1240,7 +1245,8 @@ func parseDialect(name string) (target, error) {
 // this target. See the refusal above for what the answer rests on.
 func rawCheckable(d codegen.Dialect) bool {
 	switch d {
-	case codegen.DialectPostgres, codegen.DialectMSSQL, codegen.DialectMySQL, codegen.DialectMariaDB:
+	case codegen.DialectPostgres, codegen.DialectMSSQL, codegen.DialectMySQL, codegen.DialectMariaDB,
+		codegen.DialectSQLite, codegen.DialectOracle:
 		return true
 	}
 	return false

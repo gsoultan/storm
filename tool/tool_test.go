@@ -488,9 +488,9 @@ func readTree(t *testing.T, dir string) string {
 
 // storm.SQL is safe because every declared statement is checked by a real
 // server of the TARGET's kind before it can run — that check is what the
-// generated allow-list is built from. SQLite and Oracle have no such check in
-// storm yet, so generating for them with raw queries registered must refuse
-// rather than ship them unchecked. MySQL has one now, and it wants a MySQL
+// generated allow-list is built from. MongoDB has no SQL to check, so
+// generating for it with raw queries registered must refuse rather than ship
+// them unchecked. MySQL has one now, and it wants a MySQL
 // server: handed a PostgreSQL DSN it says so instead of refusing the dialect.
 func TestCLI_RawQueriesRefuseADialectWithNoServerCheck(t *testing.T) {
 	withModels(t, []any{&portableUser{}})
@@ -499,9 +499,9 @@ func TestCLI_RawQueriesRefuseADialectWithNoServerCheck(t *testing.T) {
 	t.Cleanup(func() { RawQueries = prev })
 
 	dir := filepath.Join(moduleScratch(t, "cliraw"), "store")
-	err := run([]string{"generate", "-dialect", "sqlite", dir})
+	err := run([]string{"generate", "-dialect", "mongo", dir})
 	if err == nil {
-		t.Fatal("raw queries were generated for SQLite without being checked anywhere")
+		t.Fatal("raw queries were generated for MongoDB without being checked anywhere")
 	}
 	if !strings.Contains(err.Error(), "unchecked") {
 		t.Errorf("the refusal does not say what the risk is: %v", err)

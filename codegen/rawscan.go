@@ -144,14 +144,14 @@ func ResolveRawScannerFor(rt reflect.Type, typeImport string, fields []RawField,
 				i+1, f.Name, tn, rt.Name(), exportName(f.Name), goTypeOf(d, f))
 		}
 		fieldName := sf.Name
-		k, tn := fieldKind(d, f)
+		want, nullable := fieldShape(sf.Type)
+		k, tn := fieldKindFor(d, f, want)
 		if k == kindUnsupported {
 			return RawScanner{}, fmt.Errorf(
 				"result column %d %q has type %s, which storm cannot decode yet — cast it in the query",
 				i+1, f.Name, tn)
 		}
-		want, nullable := fieldShape(sf.Type)
-		if want != goTypeOf(d, f) {
+		if want != goTypeForKind(k) {
 			return RawScanner{}, fmt.Errorf(
 				"result column %d %q is %s but %s.%s is %s\n  → change the field to `%s %s`, or cast the column",
 				i+1, f.Name, tn, rt.Name(), fieldName, goTypeName(sf.Type), fieldName, goTypeOf(d, f))
@@ -250,6 +250,12 @@ func goTypeName(t reflect.Type) string {
 // fieldKind reads a result column's type, whichever way its back end reports
 // one.
 func fieldKind(d Dialect, f RawField) (kind, string) {
+	if ks, name, ok := storageKinds(d, f); ok {
+		if len(ks) == 0 {
+			return kindUnsupported, name
+		}
+		return ks[0], name
+	}
 	switch d {
 	case DialectMSSQL:
 		return tdsKind(f.SQLType)
@@ -312,6 +318,150 @@ func tdsKind(name string) (kind, string) {
 		return kindTimeOfDay, name
 	}
 	return kindUnsupported, name
+}
+
+// fieldKindFor is fieldKind with the row field's Go type in hand.
+//
+// For most targets the column alone decides the kind, and the field either
+// matches it or is an error. A target whose types are STORAGE CLASSES rather
+// than exact types — SQLite, where INTEGER holds any integer width and an
+// expression has no declared type at all — names several kinds a column can
+// faithfully land in, and the field picks among them. A field outside the
+// class is still an error, naming the class's first kind.
+func fieldKindFor(d Dialect, f RawField, want string) (kind, string) {
+	ks, name, ok := storageKinds(d, f)
+	if !ok {
+		return fieldKind(d, f)
+	}
+	for _, k := range ks {
+		if goTypeForKind(k) == want {
+			return k, name
+		}
+	}
+	if len(ks) == 0 {
+		return kindUnsupported, name
+	}
+	return ks[0], name
+}
+
+// storageKinds is the set of kinds a column of a storage-class target can be
+// read as, most natural first; ok is false for every other target.
+func storageKinds(d Dialect, f RawField) ([]kind, string, bool) {
+	if d == DialectSQLite {
+		ks, name := liteKinds(f.SQLType)
+		return ks, name, true
+	}
+	if d == DialectOracle {
+		ks, name := oraKinds(f.SQLType)
+		return ks, name, true
+	}
+	return nil, "", false
+}
+
+// liteKinds reads a SQLite column's declared type the way SQLite does: by
+// affinity, from substrings, so "UNSIGNED BIG INT" is an integer and
+// "VARCHAR(40)" is text. The type is what the column was declared with —
+// sqlite3_column_decltype — and empty for an expression, which SQLite never
+// types; an expression takes whatever kind its field asks for, and a value of
+// another storage class is the decoder's to convert, as it is for a model's
+// own columns.
+//
+// The type names storm's own DDL writes (liteddl) are matched first, so a
+// column storm created reads back as the kind it was created from.
+func liteKinds(decl string) ([]kind, string) {
+	name := decl
+	if name == "" {
+		name = "an expression (untyped)"
+	}
+	u := strings.ToUpper(decl)
+	switch {
+	case u == "":
+		return []kind{kindText, kindInt8, kindInt4, kindInt2, kindFloat8, kindFloat4,
+			kindBool, kindNumeric, kindBytes, kindUUID, kindTimestamptz, kindDate,
+			kindTimeOfDay, kindJSONB}, name
+	case strings.Contains(u, "BOOL"):
+		return []kind{kindBool, kindInt8, kindInt4, kindInt2}, name
+	case u == "UUID":
+		return []kind{kindUUID, kindBytes}, name
+	case strings.Contains(u, "TIMESTAMP"), strings.Contains(u, "DATETIME"):
+		return []kind{kindTimestamptz}, name
+	case u == "DATE":
+		return []kind{kindDate, kindTimestamptz}, name
+	case u == "TIME":
+		return []kind{kindTimeOfDay}, name
+	case strings.Contains(u, "INT"):
+		return []kind{kindInt8, kindInt4, kindInt2, kindBool}, name
+	case strings.Contains(u, "CHAR"), strings.Contains(u, "CLOB"), strings.Contains(u, "TEXT"),
+		strings.Contains(u, "JSON"):
+		return []kind{kindText, kindJSONB}, name
+	case strings.Contains(u, "BLOB"):
+		return []kind{kindBytes, kindUUID}, name
+	case strings.Contains(u, "REAL"), strings.Contains(u, "FLOA"), strings.Contains(u, "DOUB"):
+		return []kind{kindFloat8, kindFloat4}, name
+	}
+	// NUMERIC affinity: an exact decimal where it fits, else an integer or a
+	// float, which is what SQLite will have stored.
+	return []kind{kindNumeric, kindFloat8, kindInt8}, name
+}
+
+// oraKinds reads an Oracle result column the way go-ora reports it: by the
+// driver's type name, with the precision and scale tool/rawprobe appends for a
+// NUMBER — "NUMBER(19,0)", "NUMBER(12,2)", "IBDouble", "LongVarChar". The
+// names were measured against Oracle Free 23 rather than assumed, and the name
+// an error quotes is Oracle's own, so it matches the reader's DDL.
+//
+// Oracle's one numeric type is why this is a storage-class mapping like
+// SQLite's rather than an exact one like MySQL's. NUMBER(19) is every integer
+// width at once, and an expression, an unconstrained NUMBER and — through
+// go-ora — a BOOLEAN all report precision 38 and the "unknown" scale 255, so
+// the field decides among the kinds the value can faithfully land in.
+func oraKinds(name string) ([]kind, string) {
+	base, prec, scale := name, -1, -1
+	if i := strings.IndexByte(name, '('); i >= 0 {
+		base = name[:i]
+		_, _ = fmt.Sscanf(name[i:], "(%d,%d)", &prec, &scale)
+	}
+	switch base {
+	case "NUMBER":
+		switch {
+		case scale == 255 || scale < 0:
+			return []kind{kindNumeric, kindInt8, kindInt4, kindInt2, kindFloat8, kindFloat4,
+				kindBool}, "NUMBER (unconstrained, BOOLEAN or an expression)"
+		case scale == 0:
+			ints := []kind{kindInt8, kindInt4, kindInt2}
+			switch {
+			case prec <= 4:
+				ints = []kind{kindInt2, kindInt4, kindInt8}
+			case prec <= 9:
+				ints = []kind{kindInt4, kindInt8, kindInt2}
+			}
+			return append(ints, kindNumeric, kindBool), fmt.Sprintf("NUMBER(%d)", prec)
+		}
+		return []kind{kindNumeric, kindFloat8, kindFloat4}, fmt.Sprintf("NUMBER(%d,%d)", prec, scale)
+	case "IBFloat":
+		return []kind{kindFloat4, kindFloat8}, "BINARY_FLOAT"
+	case "IBDouble":
+		return []kind{kindFloat8, kindFloat4}, "BINARY_DOUBLE"
+	case "LongVarChar":
+		return []kind{kindText, kindJSONB}, "CLOB"
+	case "NCHAR", "CHAR", "VARCHAR", "VARCHAR2", "NVARCHAR2", "LONG":
+		return []kind{kindText, kindJSONB}, "VARCHAR2"
+	case "LongRaw":
+		return []kind{kindBytes, kindUUID}, "BLOB"
+	case "RAW":
+		return []kind{kindUUID, kindBytes}, "RAW"
+	case "TimeStampTZ_DTY", "TimeStampLTZ_DTY", "TIMESTAMP WITH TIME ZONE":
+		return []kind{kindTimestamptz}, "TIMESTAMP WITH TIME ZONE"
+	case "TimeStampDTY", "TIMESTAMP":
+		return []kind{kindTimestamptz}, "TIMESTAMP"
+	case "DATE":
+		return []kind{kindDate, kindTimestamptz}, "DATE"
+	case "OCIBlobLocator", "JSON":
+		return []kind{kindJSONB, kindText}, "JSON"
+	case "BOOLEAN":
+		return []kind{kindBool}, name
+	}
+	return nil, name
 }
 
 // myKind maps a MySQL or MariaDB result column onto a storm kind.
@@ -489,8 +639,14 @@ func (g *gen) emitRawScanners(scanners []RawScanner, statements []string, args m
 	g.p("// returning that type — including one assembled at run time. Only the")
 	g.p("// statements listed here run; see storm.RegisterStatement.")
 	g.p("func init() {")
+	register := "RegisterScanner"
+	if g.dec.rowsType() == "[]any" {
+		// A value-shaped family's scanner reads what a database/sql driver
+		// already decoded, and registers as such; see sqlquery.go.
+		register = "RegisterValueScanner"
+	}
 	for _, rs := range scanners {
-		g.p("\tstorm.RegisterScanner(scan%s)", rs.TypeName)
+		g.p("\tstorm.%s(scan%s)", register, rs.TypeName)
 	}
 	for _, sql := range statements {
 		if n, ok := args[sql]; ok {

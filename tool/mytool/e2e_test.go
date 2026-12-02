@@ -69,7 +69,9 @@ func TestGeneratedRawQueriesRunAgainstMySQL(t *testing.T) {
 			if err := os.WriteFile(full, src, 0o644); err != nil {
 				t.Fatal(err)
 			}
-			if !strings.Contains(rel, "/") {
+			// The context file by name: there is more than one top-level file,
+			// and map order picked among them.
+			if rel == name+".gen.go" {
 				ctxFile = string(src)
 			}
 		}

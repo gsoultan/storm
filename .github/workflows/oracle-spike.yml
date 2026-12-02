@@ -53,6 +53,10 @@ jobs:
           --health-retries 30
     env:
       STORM_ORACLE_DSN: oracle://storm:Storm1Passw0rd@127.0.0.1:1521/FREEPDB1
+      # Only for checking storm.SQL against the MODEL, whose scratch schema is a
+      # scratch user and needs CREATE USER. Everything else runs as the
+      # application account above, for the reason given on APP_USER.
+      STORM_ORACLE_ADMIN_DSN: oracle://system:Storm1Passw0rd@127.0.0.1:1521/FREEPDB1
       GOTOOLCHAIN: local
     steps:
       - uses: actions/checkout@v7
