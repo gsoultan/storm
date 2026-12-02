@@ -75,6 +75,13 @@ type PackageOptions struct {
 	// a run-time-assembled string from riding on a scanner keyed by row type.
 	RawStatements []string
 
+	// RawArgs is the argument count the server reported for each statement
+	// in RawStatements, for a back end whose placeholders carry no ordinal
+	// (MySQL's `?`). A statement listed here is emitted as
+	// RegisterStatementArgs, so a call is checked against the server's count
+	// rather than a scan of the text. Nil for every other back end.
+	RawArgs map[string]int
+
 	// PlainRawStatements is the subset of RawStatements declared with
 	// storm.SQL or storm.SQLExec rather than their Sharded forms — the ones
 	// whose call takes a runtime.Executor and so carries no shard.
@@ -314,7 +321,7 @@ func contextFile(s *schema.Schema, o PackageOptions, names []string) ([]byte, er
 	for _, u := range s.Unions {
 		body.emitUnion(u)
 	}
-	body.emitRawScanners(rawScanners, sortedUnique(o.RawStatements))
+	body.emitRawScanners(rawScanners, sortedUnique(o.RawStatements), o.RawArgs)
 	locks, lockable := body.emitTableLocks(lw, s, names)
 	for _, h := range having {
 		arcPkgs[h.ParentPkg] = true

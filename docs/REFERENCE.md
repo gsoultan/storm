@@ -484,6 +484,8 @@ it were:
 - **MySQL tooling beyond generation.** MySQL 8.4 and MariaDB 11.4 *are* runtime
   targets now (`storm generate -dialect mysql`, `runtime/mydrv`; ADR-0007 is
   history). What is not built for them is `storm import`, `diff`, `verify` and
-  `explain`, and `storm.SQL` declarations are refused at generate time there,
-  because storm has no MySQL server-side check to validate them against yet.
+  `explain`. `storm.SQL` declarations are validated against a MySQL or
+  MariaDB server at generate time, with `-dsn mysql://user:pass@host/db`;
+  on SQLite against the linked driver, and on Oracle against a server with
+  `-dsn oracle://user:pass@host:1521/service`.
   See [[DIALECTS]].

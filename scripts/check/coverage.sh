@@ -80,6 +80,7 @@ declare -a FLOORS=(
   # If this number starts sliding again, the question to ask is which half of
   # tool the sliding code belongs to — not what the number should be.
   "github.com/gsoultan/storm/v2/tool 70"
+  "github.com/gsoultan/storm/v2/tool/mytool 70"
 )
 
 prof=$(mktemp)

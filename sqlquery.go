@@ -60,8 +60,10 @@ type SQLQuery[T any] struct {
 
 	// ok caches the declared check. The lookup is a mutex and a map, so it
 	// happens once per declaration and never on the warm path.
-	ok   atomic.Bool
-	scan atomic.Pointer[func([][]byte, *T, *runtime.Slab) error]
+	ok    atomic.Bool
+	reg   atomic.Int32 // the generator's argument count plus one; 0 is none
+	scan  atomic.Pointer[func([][]byte, *T, *runtime.Slab) error]
+	vscan atomic.Pointer[func([]any, *T, *runtime.Slab) error]
 }
 
 // SQL declares a raw query returning rows of T.
@@ -75,18 +77,21 @@ func SQL[T any](sql string) *SQLQuery[T] {
 // before anything reaches the server; the ROW is where the typing lives, which
 // is the half hand-rolled SQL cannot have.
 func (q *SQLQuery[T]) Query(ctx context.Context, ex runtime.Executor, args ...any) ([]T, error) {
-	if len(args) != q.nArg {
-		return nil, fmt.Errorf("storm: query wants %d argument(s), got %d", q.nArg, len(args))
-	}
-	if !declared(q.digest, &q.ok) {
+	if !declared(q.digest, &q.ok, &q.reg) {
 		return nil, undeclared(q.sql)
 	}
-	scan := q.scanner()
-	if scan == nil {
+	if n := argCount(q.nArg, &q.reg); len(args) != n {
+		return nil, fmt.Errorf("storm: query wants %d argument(s), got %d", n, len(args))
+	}
+	scan, vscan := q.scanner()
+	if scan == nil && vscan == nil {
 		var zero T
 		return nil, fmt.Errorf(
 			"storm: no scanner generated for %T — run 'storm generate' with this query registered",
 			zero)
+	}
+	if vscan != nil {
+		return queryValues(ctx, ex, q.sql, args, vscan)
 	}
 
 	rows, err := ex.Query(ctx, q.sql, args)
@@ -100,6 +105,29 @@ func (q *SQLQuery[T]) Query(ctx context.Context, ex runtime.Executor, args ...an
 	for rows.Next() {
 		out = append(out, *new(T))
 		if err := scan(rows.RawValues(), &out[len(out)-1], &sl); err != nil {
+			return nil, err
+		}
+	}
+	return out, rows.Err()
+}
+
+// queryValues is Query for a package generated for a value-shaped target —
+// SQLite and Oracle — whose driver has decoded every column before storm sees
+// it. Which of the two shapes runs was decided by the generator, which
+// registered one kind of scanner or the other; nothing here asks the dialect.
+func queryValues[T any](ctx context.Context, ex runtime.Executor, sql string, args []any,
+	scan func([]any, *T, *runtime.Slab) error) ([]T, error) {
+	rows, err := runtime.AsValueRows(ex.Query(ctx, sql, args))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var sl runtime.Slab
+	var out []T
+	for rows.Next() {
+		out = append(out, *new(T))
+		if err := scan(rows.Values(), &out[len(out)-1], &sl); err != nil {
 			return nil, err
 		}
 	}
@@ -135,7 +163,8 @@ type SQLStmt struct {
 	digest string
 	nArg   int
 
-	ok atomic.Bool
+	ok  atomic.Bool
+	reg atomic.Int32 // the generator's argument count plus one; 0 is none
 }
 
 // SQLExec declares a raw statement executed for its effect.
@@ -145,11 +174,11 @@ func SQLExec(sql string) *SQLStmt {
 
 // Exec runs the statement and reports rows affected.
 func (q *SQLStmt) Exec(ctx context.Context, ex runtime.Executor, args ...any) (int64, error) {
-	if len(args) != q.nArg {
-		return 0, fmt.Errorf("storm: statement wants %d argument(s), got %d", q.nArg, len(args))
-	}
-	if !declared(q.digest, &q.ok) {
+	if !declared(q.digest, &q.ok, &q.reg) {
 		return 0, undeclared(q.sql)
+	}
+	if n := argCount(q.nArg, &q.reg); len(args) != n {
+		return 0, fmt.Errorf("storm: statement wants %d argument(s), got %d", n, len(args))
 	}
 	return ex.Exec(ctx, q.sql, args)
 }
@@ -178,9 +207,13 @@ func DeclOf(d RawDecl) (reflect.Type, string) { rt, s, _, _ := d.decl(); return 
 // reason this is reachable from outside the package.
 func ArgsOf(d RawDecl) int { _, _, n, _ := d.decl(); return n }
 
-func (q *SQLQuery[T]) scanner() func([][]byte, *T, *runtime.Slab) error {
+func (q *SQLQuery[T]) scanner() (func([][]byte, *T, *runtime.Slab) error,
+	func([]any, *T, *runtime.Slab) error) {
 	if p := q.scan.Load(); p != nil {
-		return *p
+		return *p, nil
+	}
+	if p := q.vscan.Load(); p != nil {
+		return nil, *p
 	}
 	// First call: one registry lookup, then cached. The warm path above is an
 	// atomic load and nothing else.
@@ -189,11 +222,17 @@ func (q *SQLQuery[T]) scanner() func([][]byte, *T, *runtime.Slab) error {
 	fn, ok := scanners[reflect.TypeOf(zero)]
 	scanMu.Unlock()
 	if !ok {
-		return nil
+		return nil, nil
 	}
-	typed := fn.(func([][]byte, *T, *runtime.Slab) error)
-	q.scan.Store(&typed)
-	return typed
+	switch typed := fn.(type) {
+	case func([][]byte, *T, *runtime.Slab) error:
+		q.scan.Store(&typed)
+		return typed, nil
+	case func([]any, *T, *runtime.Slab) error:
+		q.vscan.Store(&typed)
+		return nil, typed
+	}
+	return nil, nil
 }
 
 var (
@@ -205,6 +244,16 @@ var (
 // row type: two queries sharing a row type share its scanner, which is safe
 // because the generator validated both against the same descriptor shape.
 func RegisterScanner[T any](fn func([][]byte, *T, *runtime.Slab) error) {
+	var zero T
+	scanMu.Lock()
+	scanners[reflect.TypeOf(zero)] = fn
+	scanMu.Unlock()
+}
+
+// RegisterValueScanner is RegisterScanner for a package generated for a
+// value-shaped target — SQLite and Oracle — whose rows are runtime.ValueRows:
+// the driver has decoded each column, and the scanner reads []any.
+func RegisterValueScanner[T any](fn func([]any, *T, *runtime.Slab) error) {
 	var zero T
 	scanMu.Lock()
 	scanners[reflect.TypeOf(zero)] = fn
@@ -226,8 +275,11 @@ func RegisterScanner[T any](fn func([][]byte, *T, *runtime.Slab) error) {
 // that is not among them does not run. A statement assembled at run time now
 // fails at the call, naming the fix, instead of reaching the server.
 var (
-	stmtMu   sync.Mutex
-	declStmt = map[string]struct{}{}
+	stmtMu sync.Mutex
+	// declStmt maps a declared statement's digest to the argument count the
+	// generator recorded for it, or -1 when it recorded none and the count
+	// scanned off the text stands.
+	declStmt = map[string]int{}
 )
 
 // RegisterStatement records a statement that `storm generate` PREPAREd and
@@ -236,11 +288,33 @@ var (
 // It takes the statement TEXT rather than a digest so the generated init is
 // reviewable: what a reader needs to check is which statements are allowed to
 // run, and a list of hex is not that.
-func RegisterStatement(sql string) {
+func RegisterStatement(sql string) { register(sql, -1) }
+
+// RegisterStatementArgs is RegisterStatement for a back end whose
+// placeholders carry no ordinal — MySQL's and MariaDB's `?` — so the argument
+// count cannot be scanned off the text the way `$n` and `@pn` can. The
+// generator records the count the server reported when it prepared the
+// statement, and a call is checked against that.
+//
+// Scanning for `?` instead was rejected: on PostgreSQL `?` is a jsonb
+// operator, and a declaration that counted it would demand arguments the
+// statement does not take.
+func RegisterStatementArgs(sql string, n int) { register(sql, n) }
+
+func register(sql string, n int) {
 	d := digestOf(sql)
 	stmtMu.Lock()
-	declStmt[d] = struct{}{}
+	declStmt[d] = n
 	stmtMu.Unlock()
+}
+
+// argCount is the number of arguments a call must pass: the generator's
+// count when it registered one, else the highest placeholder in the text.
+func argCount(scanned int, reg *atomic.Int32) int {
+	if r := reg.Load(); r > 0 {
+		return int(r - 1)
+	}
+	return scanned
 }
 
 // digestOf identifies a statement by content. SHA-256 rather than the text
@@ -257,14 +331,20 @@ func digestOf(sql string) string {
 // A miss is NOT cached: every registration happens in an init(), so a miss
 // after that is permanent, and re-checking costs a mutex on a path that is
 // about to return an error anyway.
-func declared(digest string, ok *atomic.Bool) bool {
+//
+// reg receives the registered argument count, plus one, before ok is set, so
+// a caller that sees ok also sees the count.
+func declared(digest string, ok *atomic.Bool, reg *atomic.Int32) bool {
 	if ok.Load() {
 		return true
 	}
 	stmtMu.Lock()
-	_, hit := declStmt[digest]
+	n, hit := declStmt[digest]
 	stmtMu.Unlock()
 	if hit {
+		if n >= 0 {
+			reg.Store(int32(n) + 1)
+		}
 		ok.Store(true)
 	}
 	return hit

@@ -111,9 +111,10 @@ impossible; mixed-version generated trees are not a supported state.
   It leaves experimental when two things are true. First, its gate has been
   green on every push for two consecutive minor releases. Second, `storm.SQL`
   declarations are validated against an Oracle server, the way PostgreSQL's
-  and SQL Server's are validated against theirs; today they are refused at
-  generate time, which is safe but is not support. The minor that meets both
-  says so in the CHANGELOG and removes this entry.
+  and SQL Server's are validated against theirs. That one is met on main
+  (unreleased): `tool/oratool` checks each declaration against Oracle and
+  `internal/oraclespike` runs the generated scanners. The minor that meets
+  both says so in the CHANGELOG and removes this entry.
 
 - **Sharding, while it is experimental.** `t.ShardKey`, `runtime/shard` and
   the generated surface of a sharded model may change in a minor during v1.3.

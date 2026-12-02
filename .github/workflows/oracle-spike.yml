@@ -53,6 +53,10 @@ jobs:
           --health-retries 30
     env:
       STORM_ORACLE_DSN: oracle://storm:Storm1Passw0rd@127.0.0.1:1521/FREEPDB1
+      # Only for checking storm.SQL against the MODEL, whose scratch schema is a
+      # scratch user and needs CREATE USER. Everything else runs as the
+      # application account above, for the reason given on APP_USER.
+      STORM_ORACLE_ADMIN_DSN: oracle://system:Storm1Passw0rd@127.0.0.1:1521/FREEPDB1
       GOTOOLCHAIN: local
     steps:
       - uses: actions/checkout@v7
@@ -105,7 +109,16 @@ jobs:
           cov ./runtime/valdec 70   # 75.0
           cov ./runtime/sqldrv 65   # 68.7
           cov ./schema/oracle 88    # 91.6
-          cov ./tool/oratool 40     # 44.0 — see below
+          cov ./tool/oratool 35     # 37.0 — see below
+          # storm.SQL's Oracle check, measured where its server is: the spike
+          # module's live tests, counted against tool/oratool and
+          # tool/rawprobe together.
+          pct=$(cd internal/oraclespike && go test -count=1 -run 'TestRaw' \
+            -coverpkg=github.com/gsoultan/storm/v2/tool/oratool,github.com/gsoultan/storm/v2/tool/rawprobe . 2>/dev/null |
+            sed -n 's/.*coverage: \([0-9.]*\)%.*/\1/p')
+          ok=$(awk -v a="${pct:-0}" 'BEGIN{print (a+0 >= 60) ? "ok" : "low"}')
+          printf '  %-34s %6s%%  floor 60%%  %s\n' "oratool+rawprobe (live)" "${pct:-none}" "$ok"
+          [ "$ok" = "ok" ] || fail=1
           exit "$fail"
           #
           # TWO OF THESE ARE LOWER THAN THEIR SIBLINGS, and both for the same
@@ -122,10 +135,13 @@ jobs:
           # count here. The code is run; it is run from somewhere that cannot
           # be measured from.
           #
-          # tool/oratool is 36 because ImportModel's only non-refusal path
-          # needs a server, and the tests that give it one are in that same
-          # separate module. The refusals an adopter meets first ARE covered,
-          # which is what this floor protects.
+          # tool/oratool is 35 because ImportModel's and PrepareRaw's only
+          # non-refusal paths need a server, and the tests that give them one
+          # are in that same separate module. The refusals an adopter meets
+          # first ARE covered, which is what this floor protects. It was 40
+          # until PrepareRaw arrived; PrepareRaw's live half is held by the
+          # oratool+rawprobe line instead, measured from the spike module
+          # (70.4 on the run that added it).
 
       - name: the generated package RUNS
         if: ${{ !cancelled() }}

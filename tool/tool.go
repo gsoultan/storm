@@ -67,6 +67,7 @@ import (
 	"github.com/gsoultan/storm/v2/schema/pg"
 	"github.com/gsoultan/storm/v2/tool/litetool"
 	"github.com/gsoultan/storm/v2/tool/mstool"
+	"github.com/gsoultan/storm/v2/tool/mytool"
 	"github.com/gsoultan/storm/v2/tool/oratool"
 )
 
@@ -410,10 +411,11 @@ func run(args []string) error {
 		if len(RawQueries) > 0 && !rawCheckable(tgt.dialect) {
 			// storm.SQL's safety has one source: a REAL SERVER of the target's
 			// own kind types every declared statement before it reaches the
-			// allow-list. PostgreSQL does that through PREPARE and SQL Server
-			// through sp_describe_first_result_set; MySQL's protocol reports
-			// parameter and column types a client cannot resolve to storm
-			// kinds, so there is nothing to check against there yet.
+			// allow-list. PostgreSQL does that through PREPARE, SQL Server
+			// through sp_describe_first_result_set, and MySQL and MariaDB
+			// through COM_STMT_PREPARE, and SQLite and Oracle through the
+			// linked driver against a scratch schema (tool/rawprobe). MongoDB
+			// has no SQL to check.
 			//
 			// Validating one dialect's SQL against another would accept text
 			// that fails on the target, which is worse than refusing.
@@ -624,15 +626,27 @@ func plainRawStatements() []string {
 	return out
 }
 
+// The map is the argument count each statement's server reported, for a back
+// end whose placeholders carry no ordinal; nil where the text's count stands.
 func prepareRawFor(d codegen.Dialect, dsn string, model *schema.Schema,
-	against RawSchema) ([]codegen.RawScanner, []string, error) {
+	against RawSchema) ([]codegen.RawScanner, []string, map[string]int, error) {
 	if len(RawQueries) == 0 {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
-	if d == codegen.DialectMSSQL {
-		return mstool.PrepareRaw(dsn, model, RawQueries, against == RawAgainstModel)
+	switch d {
+	case codegen.DialectMSSQL:
+		sc, st, err := mstool.PrepareRaw(dsn, model, RawQueries, against == RawAgainstModel)
+		return sc, st, nil, err
+	case codegen.DialectMySQL, codegen.DialectMariaDB:
+		r, err := mytool.PrepareRaw(dsn, d, model, RawQueries, against == RawAgainstModel)
+		return r.Scanners, r.Statements, r.Args, err
+	case codegen.DialectSQLite:
+		return litetool.PrepareRaw(context.Background(), dsn, model, RawQueries, against == RawAgainstModel)
+	case codegen.DialectOracle:
+		return oratool.PrepareRaw(context.Background(), dsn, model, RawQueries, against == RawAgainstModel)
 	}
-	return prepareRawQueries(dsn, model, against)
+	sc, st, err := prepareRawQueries(dsn, model, against)
+	return sc, st, nil, err
 }
 
 func prepareRawQueries(dsn string, model *schema.Schema, against RawSchema) ([]codegen.RawScanner, []string, error) {
@@ -798,7 +812,7 @@ func generate(dir string, model *schema.Schema, dsn string, against RawSchema, d
 	if err != nil {
 		return err
 	}
-	scanners, statements, err := prepareRawFor(d, dsn, model, against)
+	scanners, statements, rawArgs, err := prepareRawFor(d, dsn, model, against)
 	if err != nil {
 		return err
 	}
@@ -809,6 +823,7 @@ func generate(dir string, model *schema.Schema, dsn string, against RawSchema, d
 		PackageImport:      hostMod + "/" + filepath.ToSlash(rel),
 		RawScanners:        scanners,
 		RawStatements:      statements,
+		RawArgs:            rawArgs,
 		PlainRawStatements: plainRawStatements(),
 		Dialect:            d,
 		// The models as Go types, not as schema: the staleness check asserts
@@ -928,7 +943,7 @@ func verifyStale(dsn, dir string, model *schema.Schema, against RawSchema, d cod
 	// The dsn the caller gave, not the environment. -dsn already defaults to
 	// $STORM_DSN, so reading the variable here instead ignored the flag: the
 	// refusal named -dsn as the fix for someone who had just passed it.
-	scanners, statements, err := prepareRawFor(d, dsn, model, against)
+	scanners, statements, rawArgs, err := prepareRawFor(d, dsn, model, against)
 	if err != nil {
 		return err
 	}
@@ -939,6 +954,7 @@ func verifyStale(dsn, dir string, model *schema.Schema, against RawSchema, d cod
 		PackageImport:      hostMod + "/" + filepath.ToSlash(rel),
 		RawScanners:        scanners,
 		RawStatements:      statements,
+		RawArgs:            rawArgs,
 		PlainRawStatements: plainRawStatements(),
 		Dialect:            d,
 	})
@@ -1228,7 +1244,12 @@ func parseDialect(name string) (target, error) {
 // rawCheckable reports whether storm.SQL declarations can be validated against
 // this target. See the refusal above for what the answer rests on.
 func rawCheckable(d codegen.Dialect) bool {
-	return d == codegen.DialectPostgres || d == codegen.DialectMSSQL
+	switch d {
+	case codegen.DialectPostgres, codegen.DialectMSSQL, codegen.DialectMySQL, codegen.DialectMariaDB,
+		codegen.DialectSQLite, codegen.DialectOracle:
+		return true
+	}
+	return false
 }
 
 // portable reports whether the model can be generated for another dialect.
