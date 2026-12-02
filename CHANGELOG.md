@@ -1,6 +1,6 @@
 ---
 tags: [storm, releases]
-updated: 2026-12-01
+updated: 2026-12-02
 ---
 
 # Changelog
@@ -13,6 +13,10 @@ Every entry names what changed and — where it matters — what it cost, becaus
 a release note that cannot be checked is marketing.
 
 ## Unreleased
+
+Nothing yet.
+
+## v2.2.0 — 2026-12-02
 
 ### Added: `storm.SQL` on MySQL and MariaDB
 

@@ -1,6 +1,6 @@
 ---
 tags: [storm, dialects, portability]
-updated: 2026-11-27
+updated: 2026-12-02
 status: implemented for PostgreSQL, MySQL 8, MariaDB, SQL Server, Oracle (SQL-only), SQLite and MongoDB
 ---
 
@@ -277,7 +277,7 @@ soft-delete unique through a real driver.
 | `storm diff` / `storm verify` | **work** — migrate's Oracle half |
 | `storm verify -pending` | refuses — see below |
 | `storm explain` / `storm watch` | refuse — no Oracle plan reader |
-| `storm.SQL` / `storm.SQLExec` | **validated** — see below (unreleased) |
+| `storm.SQL` / `storm.SQLExec` | **validated** (v2.2.0) — see below |
 
 ### `storm.SQL` is checked by running it
 
@@ -409,7 +409,7 @@ migrated and re-diffed, and the CLI migrates a file end to end.
 | `storm diff` / `storm verify` | work: `-dsn` is the database file's path |
 | `storm verify -pending` | works: the migrations replay into an in-memory database |
 | `storm explain` / `storm watch` | refuse: no SQLite plan reader yet |
-| `storm.SQL` / `storm.SQLExec` | validated (unreleased): see below |
+| `storm.SQL` / `storm.SQLExec` | validated (v2.2.0): see below |
 
 At run time, open the database with `sqlitedrv.DSN(path)` and hand
 `sqlitedrv.NewPool(db)` to the generated package:
