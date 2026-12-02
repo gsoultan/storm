@@ -7,7 +7,7 @@ replace github.com/gsoultan/storm/v2 => ../..
 require (
 	github.com/go-kit/kit v0.13.0
 	github.com/go-kit/log v0.2.1
-	github.com/gsoultan/caduceus v0.2.0
+	github.com/gsoultan/caduceus v0.2.1
 	github.com/gsoultan/storm/v2 v2.0.0
 )
 
