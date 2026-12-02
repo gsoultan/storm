@@ -14,7 +14,18 @@ a release note that cannot be checked is marketing.
 
 ## Unreleased
 
-Nothing yet.
+### Changed: caduceus v0.2.2
+
+storm's Postgres driver moves from caduceus v0.2.0 to v0.2.2 (the root module,
+`bench`, `examples/orders` and the two internal check modules). No storm code
+changed. What reaches storm: a cancel request stays with the statement it was
+sent for; a server's login message can no longer make the client allocate a
+gigabyte; a malformed array is an error instead of a panic; a
+`database/sql` `driver.Valuer` passed as a parameter is now called; built-in
+types are read and printed exactly as PostgreSQL has them, including times at
+the edges of PostgreSQL's range; a NUL byte in a startup parameter is refused;
+and the password file is read per host. The MySQL, SQL Server and ClickHouse
+drivers in those releases are not used by storm.
 
 ## v2.2.0 — 2026-12-02
 
