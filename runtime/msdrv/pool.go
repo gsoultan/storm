@@ -322,6 +322,15 @@ func (t *Tx) end(ctx context.Context, verb string) error {
 	}
 	t.done = true
 	_, err := t.c.Exec(ctx, verb, nil)
+	if err != nil {
+		// The transaction may still be open on the server. A context that
+		// ended before the COMMIT or ROLLBACK went out fails it client-side
+		// and leaves the stream in step, so nothing else marks the connection;
+		// handed back as it is, the next caller's statements would run inside
+		// this transaction, holding its locks, and never commit. Closing the
+		// connection is what makes the server roll it back.
+		t.c.bad = true
+	}
 	t.p.release(t.c)
 	return err
 }

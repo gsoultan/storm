@@ -8,7 +8,11 @@
 
 package caduceusdrv
 
-import "github.com/gsoultan/caduceus"
+import (
+	"errors"
+
+	"github.com/gsoultan/caduceus"
+)
 
 // Row is the result of Pool.QueryRow.
 type Row struct {
@@ -17,13 +21,26 @@ type Row struct {
 	err     error
 }
 
+// errRowScanned is a Row scanned a second time.
+var errRowScanned = errors.New("caduceusdrv: the row was already scanned, and its connection given back")
+
 // Scan reads the row into dest, as caduceus's Row.Scan does, and gives the
 // connection back. A query that returned no row is caduceus.ErrNoRows.
+//
+// A second Scan returns an error and touches nothing: by then the connection
+// is back in the pool, possibly serving another goroutine, and giving it back
+// again would free a slot the pool never took.
 func (r *Row) Scan(dest ...any) error {
 	if r.err != nil {
 		return r.err
 	}
-	err := r.r.Scan(dest...)
-	r.release.end()
-	return classify(err)
+	if r.release == nil {
+		return errRowScanned
+	}
+	release := r.release
+	r.release = nil
+	// Deferred, so a Scan that panics (a destination caduceus cannot write
+	// to, say) still gives the connection back rather than leaking its slot.
+	defer release.end()
+	return classify(r.r.Scan(dest...))
 }

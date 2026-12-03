@@ -14,6 +14,36 @@ a release note that cannot be checked is marketing.
 
 ## Unreleased
 
+### Fixed: reliability review of 2026-12-03
+
+Each fix ships a test that fails before it and passes after.
+
+- **SQL Server: a transaction whose context ran out could hand its open
+  transaction to the next caller.** `runtime.InTx` rolls back on the caller's
+  context; when that context had already ended, the ROLLBACK failed before it
+  was sent and `msdrv` put the connection back in the pool anyway. The next
+  statement drawn from the pool ran inside that transaction, held its locks,
+  and never committed. A COMMIT or ROLLBACK that fails now discards the
+  connection, which makes the server roll the transaction back. Reproduced
+  against SQL Server 2022.
+- **MongoDB: setting an application name broke every connection.** With
+  `appName` in the URI (or `Config.AppName`), the hello command's
+  `application` sub-document was written to a shadowed slice, so the server
+  received a malformed document and refused the handshake.
+- **`migrate.Auto` could leave the caller's connection inside its
+  transaction.** A context that ended before the migration's COMMIT stopped
+  the COMMIT client-side; caduceus counts the transaction settled at that
+  point, so the deferred rollback did nothing. The connection now comes back
+  idle. `AutoPool` was not affected: the pool rolls back what it is given
+  back.
+- **`caduceusdrv.Row` scanned twice hung.** The second `Scan` gave the
+  connection back a second time, which blocks for ever on a pool with nothing
+  else in use, and read from a connection already back in the pool. It now
+  returns an error, and a `Scan` that panics still gives the connection back.
+- **SQLite: a non-ASCII or invalid UTF-8 index name panicked the schema
+  reader** (found by fuzzing). `parseIndex` sliced the SQL at an offset found
+  in `strings.ToUpper` of it, which does not keep byte offsets.
+
 ### Changed: caduceus v0.2.2
 
 storm's Postgres driver moves from caduceus v0.2.0 to v0.2.2 (the root module,
