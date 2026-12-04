@@ -18,6 +18,8 @@ package codegen
 import (
 	"reflect"
 	"strings"
+
+	"github.com/gsoultan/storm/v2/schema"
 	"testing"
 )
 
@@ -141,5 +143,35 @@ func TestOracleCannotReturnAndGeneratesItsOwnKeys(t *testing.T) {
 	}
 	if _, err := l.InsertStmt("t", []string{"a"}, []string{"a"}); err == nil {
 		t.Error("a returning list must be refused rather than dropped")
+	}
+}
+
+// The value family's Int8, Bool, UUID and text decoders cannot fail, so a
+// NULL in a NOT NULL column or text in an integer one decoded to a zero. The
+// scanner now checks each such column with valdec's Want first, the way the
+// byte families check a column's width.
+func TestTheValueFamilyChecksWhatItsDecodersWouldZero(t *testing.T) {
+	for _, d := range []Dialect{DialectOracle, DialectSQLite} {
+		dec := decodersFor(d, "github.com/gsoultan/storm/v2")
+		for _, tc := range []struct {
+			col  *schema.Column
+			want string
+		}{
+			{&schema.Column{Name: "n", Type: schema.Type{Name: schema.TypeInt8}, NotNull: true}, `valdec.WantInt(rv[0], 64, true, "n"`},
+			{&schema.Column{Name: "n", Type: schema.Type{Name: schema.TypeInt4}}, `valdec.WantInt(rv[0], 32, false, "n"`},
+			{&schema.Column{Name: "ok", Type: schema.Type{Name: schema.TypeBool}, NotNull: true}, `valdec.WantBool(rv[0], true`},
+			{&schema.Column{Name: "id", Type: schema.Type{Name: schema.TypeUUID}, NotNull: true}, `valdec.WantUUID(rv[0], true`},
+			{&schema.Column{Name: "s", Type: schema.Type{Name: schema.TypeText}, NotNull: true}, `valdec.WantText(rv[0], true`},
+		} {
+			got := decodeExprIn(tc.col, 0, dec)
+			if !strings.Contains(got, tc.want) || !strings.Contains(got, "return err") {
+				t.Errorf("%s %s %s: %q, want a check containing %q", d, tc.col.Name, tc.col.Type.Name, got, tc.want)
+			}
+		}
+	}
+	// The byte families keep their width checks and get none of these.
+	if got := decodeExprIn(&schema.Column{Name: "n", Type: schema.Type{Name: schema.TypeInt8}, NotNull: true}, 0,
+		decodersFor(DialectPostgres, "x")); strings.Contains(got, "valdec") {
+		t.Errorf("postgres scanner calls valdec: %q", got)
 	}
 }

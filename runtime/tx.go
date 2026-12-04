@@ -11,6 +11,7 @@ package runtime
 import (
 	"context"
 	"errors"
+	"time"
 )
 
 // ErrTxDone is returned by a transaction that has already committed or rolled
@@ -91,11 +92,11 @@ func InTx(ctx context.Context, db DB, fn func(ex Executor) error) (err error) {
 	committed := false
 	defer func() {
 		if p := recover(); p != nil {
-			_ = tx.Rollback(ctx)
+			rollback(ctx, tx)
 			panic(p)
 		}
 		if !committed {
-			_ = tx.Rollback(ctx)
+			rollback(ctx, tx)
 		}
 	}()
 
@@ -109,4 +110,20 @@ func InTx(ctx context.Context, db DB, fn func(ex Executor) error) (err error) {
 	// a second round trip on a connection that just told us it has a problem.
 	committed = true
 	return tx.Commit(ctx)
+}
+
+// RollbackTimeout bounds the rollback InTx sends when fn fails or panics.
+const RollbackTimeout = 5 * time.Second
+
+// rollback rolls tx back on a context of its own: not ctx, which is most often
+// the very reason fn failed. A request whose deadline passed inside fn would
+// otherwise have its ROLLBACK fail before it was sent, and the transaction
+// would stay open on the server, holding its locks, until the connection was
+// closed — or, on an adapter that does not discard such a connection, for
+// whoever used it next. ctx's values are kept, for tracing; its deadline and
+// cancellation are not, and RollbackTimeout stands in for them.
+func rollback(ctx context.Context, tx Tx) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), RollbackTimeout)
+	defer cancel()
+	_ = tx.Rollback(ctx)
 }

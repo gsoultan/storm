@@ -131,3 +131,33 @@ func TestInTxOnSQLServer(t *testing.T) {
 		t.Fatalf("InTx committed and left %d row(s) on SQL Server, want 1", n)
 	}
 }
+
+// A transaction whose context ran out is rolled back by runtime.InTx on that
+// same context, so the ROLLBACK never leaves the client. The connection used
+// to go back to the pool with the transaction still open, and the next caller
+// to draw it ran inside it: its writes held their locks and never committed.
+func TestInTxOnDeadContextLeaksNoTransactionOnSQLServer(t *testing.T) {
+	c := cfg(t)
+	c.MaxConns = 1 // so the next statement draws the same connection
+	ctx := context.Background()
+	p, err := msdrv.NewPool(ctx, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+
+	txCtx, cancel := context.WithCancel(ctx)
+	err = runtime.InTx(txCtx, p, func(ex runtime.Executor) error {
+		if _, err := ex.Exec(txCtx, "SELECT 1", nil); err != nil {
+			return err
+		}
+		cancel() // the request's deadline passes mid-transaction
+		return txCtx.Err()
+	})
+	if err == nil {
+		t.Fatal("InTx on a cancelled context succeeded")
+	}
+	if _, err := p.Exec(ctx, "IF @@TRANCOUNT > 0 THROW 50000, 'the pool handed out a connection inside a transaction', 1", nil); err != nil {
+		t.Fatal(err)
+	}
+}

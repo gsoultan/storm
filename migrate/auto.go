@@ -363,7 +363,22 @@ func applyTx(ctx context.Context, c *caduceus.Conn, ns string, steps []Change, o
 	if err != nil {
 		return nil, fmt.Errorf("begin migration: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() {
+		// NOT ctx, for the reason Auto's own cleanup gives: a context that
+		// ended between two steps fails the next one client-side, and a
+		// rollback sent on it fails the same way. And not the Tx alone:
+		// caduceus counts a transaction settled before its COMMIT is sent, so
+		// a COMMIT the dead context stopped leaves the transaction open on
+		// the server with a Tx that will no longer roll it back. Either way
+		// the caller's connection would come back inside the migration's
+		// transaction, and whatever it ran next would never commit.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+		defer cancel()
+		_ = tx.Rollback(ctx)
+		if c.TxStatus() != 'I' {
+			_ = c.Unwind(ctx)
+		}
+	}()
 
 	if err := bound(ctx, tx, ns, o, true); err != nil {
 		return nil, err

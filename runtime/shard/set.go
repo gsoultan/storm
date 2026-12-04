@@ -127,11 +127,11 @@ func (s *Set) InTx(ctx context.Context, k Key, fn func(ex Bound) error) error {
 	committed := false
 	defer func() {
 		if p := recover(); p != nil {
-			_ = tx.Rollback(ctx)
+			rollback(ctx, tx)
 			panic(p)
 		}
 		if !committed {
-			_ = tx.Rollback(ctx)
+			rollback(ctx, tx)
 		}
 	}()
 
@@ -169,4 +169,12 @@ func (s *Set) Each(ctx context.Context, fn func(ctx context.Context, id ID, ex B
 		}
 	}
 	return nil
+}
+
+// rollback is runtime.InTx's: on a context of its own, because ctx is most
+// often why fn failed, and a ROLLBACK sent on it would never leave the client.
+func rollback(ctx context.Context, tx BoundTx) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), runtime.RollbackTimeout)
+	defer cancel()
+	_ = tx.Rollback(ctx)
 }

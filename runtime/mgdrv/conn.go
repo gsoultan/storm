@@ -85,29 +85,7 @@ func (c *conn) close() { c.nc.Close() }
 
 // handshake is hello, and then authentication when a user is configured.
 func (c *conn) handshake(ctx context.Context, cfg *Config) error {
-	reply, err := c.run(ctx, func(b []byte) []byte {
-		b = appendInt32(b, "hello", 1)
-		b = appendBool(b, "helloOk", true)
-		b = appendName(b, tDocument, "client")
-		b, cl := startDoc(b)
-		b = appendName(b, tDocument, "driver")
-		b, dr := startDoc(b)
-		b = appendStr(b, "name", "storm-mgdrv")
-		b = appendStr(b, "version", "1")
-		b = endDoc(b, dr)
-		b = appendName(b, tDocument, "os")
-		b, os := startDoc(b)
-		b = appendStr(b, "type", goruntime.GOOS)
-		b = endDoc(b, os)
-		if cfg.AppName != "" {
-			b = appendName(b, tDocument, "application")
-			b, ap := startDoc(b)
-			b = appendStr(b, "name", cfg.AppName)
-			b = endDoc(b, ap)
-		}
-		b = endDoc(b, cl)
-		return appendStr(b, "$db", "admin")
-	})
+	reply, err := c.run(ctx, func(b []byte) []byte { return appendHello(b, cfg) })
 	if err != nil {
 		return err
 	}
@@ -413,4 +391,33 @@ func scramAttrs(s string) map[string]string {
 		}
 	}
 	return m
+}
+
+// appendHello appends the hello command's fields: the handshake that also
+// reports the driver, the OS and, when one is configured, the application.
+func appendHello(b []byte, cfg *Config) []byte {
+	b = appendInt32(b, "hello", 1)
+	b = appendBool(b, "helloOk", true)
+	b = appendName(b, tDocument, "client")
+	b, cl := startDoc(b)
+	b = appendName(b, tDocument, "driver")
+	b, dr := startDoc(b)
+	b = appendStr(b, "name", "storm-mgdrv")
+	b = appendStr(b, "version", "1")
+	b = endDoc(b, dr)
+	b = appendName(b, tDocument, "os")
+	b, os := startDoc(b)
+	b = appendStr(b, "type", goruntime.GOOS)
+	b = endDoc(b, os)
+	if cfg.AppName != "" {
+		b = appendName(b, tDocument, "application")
+		// Not `b, ap := startDoc(b)`: inside this block that declares a
+		// second b, and the sub-document never reached the outer one.
+		var ap int
+		b, ap = startDoc(b)
+		b = appendStr(b, "name", cfg.AppName)
+		b = endDoc(b, ap)
+	}
+	b = endDoc(b, cl)
+	return appendStr(b, "$db", "admin")
 }

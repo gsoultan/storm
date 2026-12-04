@@ -321,7 +321,11 @@ func parenList(s string, i int) ([]string, bool) {
 // each key's text, which index_xinfo does not give for an expression, and the
 // partial predicate.
 func parseIndex(sql string) (keys []string, where string) {
-	up := strings.ToUpper(sql)
+	// Upper-cased byte for byte, so an offset found in up is the same
+	// offset in sql. strings.ToUpper can change a string's length (invalid
+	// UTF-8 becomes U+FFFD, and some letters change width), and slicing sql
+	// at an offset found in its upper-cased copy then panics.
+	up := asciiUpper(sql)
 	on := strings.Index(up, " ON ")
 	if on < 0 {
 		return nil, ""
@@ -381,4 +385,16 @@ func lastTopWord(k, w string) int {
 		return -1
 	}
 	return len(strings.Join(parts[:len(parts)-2], " "))
+}
+
+// asciiUpper upper-cases ASCII letters only, so the result has the same
+// length as s and the same byte at every offset that is not a-z.
+func asciiUpper(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if 'a' <= c && c <= 'z' {
+			b[i] = c - ('a' - 'A')
+		}
+	}
+	return string(b)
 }
