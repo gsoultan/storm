@@ -9,6 +9,7 @@
 package codegen
 
 import (
+	"github.com/gsoultan/storm/v2/compile/cockroach"
 	"github.com/gsoultan/storm/v2/compile/mariadb"
 	"github.com/gsoultan/storm/v2/compile/mssql"
 	"github.com/gsoultan/storm/v2/compile/mysql"
@@ -174,8 +175,11 @@ type lowering struct {
 	// TrimOpen narrows a DELETE to the rows a read of the same table selects;
 	// TrimClose ends it. Nil where the back end has no form for it, and
 	// DeleteBatch is then not generated.
-	TrimOpen  func(table string) string
+	TrimOpen  func(t *schema.Table) string
 	TrimClose string
+	// LockOmitted reports a lock mode this back end has no faithful form
+	// for, whose method is then not generated. Nil where every mode has one.
+	LockOmitted func(mode int) bool
 	// InsertSelectMid and KeyFrom spell INSERT … SELECT: the text between
 	// the column list and the selected values, and the selected key with its
 	// FROM. Empty and nil where the back end has none, and the context
@@ -294,6 +298,8 @@ func loweringFor(d Dialect) lowering {
 		return oracleLowering()
 	case DialectSQLite:
 		return sqliteLowering()
+	case DialectCockroach:
+		return cockroachLowering()
 	}
 	return postgresLowering()
 }
@@ -326,6 +332,34 @@ func mariadbLowering() lowering {
 	// WITH ROLLUP cannot be combined with ORDER BY, and storm always orders a
 	// grouped read.
 	l.AggregateSuffix = mariadb.AggregateSuffix
+
+	return l
+}
+
+// cockroachLowering is postgresLowering with what CockroachDB does not share.
+//
+// The same shape as mariadbLowering, for the same reason: CockroachDB
+// implements PostgreSQL's grammar, so a second full lowering would be almost
+// all duplicate. Everything listed here is a difference measured against
+// CockroachDB 25.2; compile/cockroach says why each one is what it is.
+func cockroachLowering() lowering {
+	l := postgresLowering()
+	l.name = "cockroach"
+
+	// No LOCK TABLE. lock_timeout is a session setting it does have.
+	l.LockTables = nil
+	l.LockNotes = cockroach.LockNotes
+	// SKIP LOCKED locks after the limit, so the queue claim does not hold.
+	l.LockOmitted = cockroach.LockOmitted
+	l.TakeOpen = nil
+
+	// No ctid: a bounded purge names its rows by key.
+	l.TrimOpen = func(t *schema.Table) string { return cockroach.TrimOpen(t.Name, t.PrimaryKey) }
+	l.TrimClose = cockroach.TrimClose
+
+	// No GROUPING SETS, ROLLUP, CUBE or GROUPING().
+	l.AggregateSelect = cockroach.AggregateSelect
+	l.AggregateSuffix = cockroach.AggregateSuffix
 
 	return l
 }
@@ -447,7 +481,7 @@ func postgresLowering() lowering {
 		IncWhenFrag:      pgsql.IncWhenFrag,
 		TakeOpen:         pgsql.TakeOpen,
 		TakeClose:        pgsql.TakeClose,
-		TrimOpen:         pgsql.TrimOpen,
+		TrimOpen:         func(t *schema.Table) string { return pgsql.TrimOpen(t.Name) },
 		TrimClose:        pgsql.TrimClose,
 		InsertSelectMid:  pgsql.InsertSelectMid,
 		KeyFrom:          pgsql.KeyFrom,
@@ -1082,7 +1116,7 @@ func sqliteLowering() lowering {
 		IncWhenFrag:     sqlite.IncWhenFrag,
 		TakeOpen:        sqlite.TakeOpen,
 		TakeClose:       sqlite.TakeClose,
-		TrimOpen:        sqlite.TrimOpen,
+		TrimOpen:        func(t *schema.Table) string { return sqlite.TrimOpen(t.Name) },
 		TrimClose:       sqlite.TrimClose,
 		InsertSelectMid: sqlite.InsertSelectMid,
 		KeyFrom:         sqlite.KeyFrom,

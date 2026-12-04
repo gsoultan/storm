@@ -2583,7 +2583,7 @@ func (g *gen) deleteBatchFn() {
 	g.p("\t\treturn st")
 	g.p("\t}")
 	g.p("\tsuffix := limitSuffix + lockSuffix[lock] + %s", lit(g.lw.TrimClose))
-	g.p("\treturn trimCache.Put(key[:n], runtime.SpliceTree(deletePrefix+%s, toks, lowering, suffix))", lit(g.lw.TrimOpen(g.t.Name)))
+	g.p("\treturn trimCache.Put(key[:n], runtime.SpliceTree(deletePrefix+%s, toks, lowering, suffix))", lit(g.lw.TrimOpen(g.t)))
 	g.p("}")
 	g.p("")
 	g.p("// %s removes %s —", name, which)

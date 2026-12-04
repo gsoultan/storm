@@ -80,6 +80,16 @@ const (
 	// row locks because there is one writer at a time. It reads the value
 	// family's rows, as Oracle does. See compile/sqlite and compile/liteddl.
 	DialectSQLite
+	// DialectCockroach targets CockroachDB 25.2 and later.
+	//
+	// PostgreSQL's wire protocol and nearly all of its grammar, so a
+	// generated package reads the PostgreSQL decoder family through
+	// runtime/caduceusdrv and runs compile/pgsql's text — except where
+	// compile/cockroach says otherwise. Its DDL is compile/crdbddl. What it
+	// lacks is refused at generate time: grouping sets, LOCK TABLE, and the
+	// skip-locked queue claim, which CockroachDB applies after a read's limit
+	// rather than beneath it.
+	DialectCockroach
 )
 
 func (d Dialect) String() string {
@@ -96,6 +106,8 @@ func (d Dialect) String() string {
 		return "mongo"
 	case DialectSQLite:
 		return "sqlite"
+	case DialectCockroach:
+		return "cockroach"
 	}
 	return "postgres"
 }

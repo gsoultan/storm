@@ -1,7 +1,7 @@
 ---
 tags: [storm, dialects, portability]
-updated: 2026-12-02
-status: implemented for PostgreSQL, MySQL 8, MariaDB, SQL Server, Oracle (SQL-only), SQLite and MongoDB
+updated: 2026-12-04
+status: implemented for PostgreSQL, MySQL 8, MariaDB, SQL Server, Oracle (SQL-only), SQLite, CockroachDB and MongoDB
 ---
 
 # Targets: SQL dialects and document stores
@@ -100,6 +100,53 @@ larger — widening an `NVARCHAR(200)` under a `UNIQUE` to `NVARCHAR(300)` is
 allowed, narrowing it or changing it to something else is not. storm marks the
 narrowing destructive either way; the server refuses it regardless of the flag.
 
+## What differs on CockroachDB, and why
+
+Measured 2026-12-04 against CockroachDB 25.2 and gated in CI
+(`scripts/check/cockroach.sh`). CockroachDB speaks PostgreSQL's wire protocol
+and implements nearly all of its grammar, so this target is PostgreSQL with
+the differences written down rather than a fifth SQL back end: the runtime is
+`runtime/caduceusdrv`, the decoders are PostgreSQL's binary family, the SQL is
+`compile/pgsql`'s, and the DDL is `compile/pgddl`'s. `compile/cockroach` and
+`compile/crdbddl` hold only what differs, and `codegen`'s `cockroachLowering`
+overrides only those fields — the shape `mariadbLowering` has over MySQL.
+
+The relation, soft-delete, set-based-write and bounded-purge fixtures the
+other targets run pass unchanged against it, apart from the three refusals
+below that they happen to use.
+
+| Construct | PostgreSQL | CockroachDB | Why |
+|---|---|---|---|
+| `SKIP LOCKED` | beneath the limit | **not generated** | CockroachDB locks the rows a read has already CHOSEN — after its filter, sort and limit — so `… ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED` returns nothing while another worker holds the oldest row, rather than the next one. Measured in serializable and read committed alike. That is the queue claim's whole contract, so `ForUpdateSkipLocked`, `ForShareSkipLocked` and `Take` are not generated: calling one is a compile error, not a queue with one worker |
+| `LOCK TABLE` | yes | **not generated** | No such statement. `LockTimeout` is generated — `lock_timeout` is a setting CockroachDB has |
+| `GROUPING SETS`, `ROLLUP`, `CUBE`, `GROUPING()` | native | **refused** | None exist. A rollup emitted as a plain `GROUP BY` returns fewer rows than it declared |
+| bounded purge (`DeleteBatch`) | by `ctid` | by primary key | No `ctid`. The subquery still carries the read's predicate, order and limit |
+| uuid primary key | `DEFAULT gen_random_uuid()` | the same | A RANDOM key is what CockroachDB wants: the primary key orders the ranges, and a time-ordered one sends every insert to the same one |
+| `serial` | a sequence at the declared width | **identity column** | CockroachDB's own `serial` is an INT8 of `unique_rowid()` whatever width was declared, so a `serial4` would come back as a different type. An identity column is a real sequence at the declared width |
+| shared lock | blocks writers | no lock under SERIALIZABLE | A conflicting write makes one transaction retry instead, so what the caller reads is still what commits |
+| `INCLUDE` | `INCLUDE` | `STORING` | Same covering index, different word |
+| invisible index | refused | `NOT VISIBLE` | CockroachDB has MySQL's feature |
+| hash, brin index; `text_pattern_ops`, `jsonb_path_ops`; storage parameters | native | **widened** | Costs only: an ordered index answers what hash and brin answered, CockroachDB compares text by bytes so a prefix `LIKE` needs no operator class, the default inverted index answers `@>`, and there are no heap pages to leave room in |
+| trigram index | `pg_trgm`, installed | built in | No extension. A trigram gist index is built as the inverted one |
+| exclusion constraint | native | **refused** | No `EXCLUDE` |
+| `NULLS NOT DISTINCT` | 15+ | **refused** | A unique index admits any number of NULL keys; dropping the clause changes answers |
+| index key `COLLATE` | native | **refused** | Not on an index key |
+| declarative partitioning | native | **refused** | CockroachDB splits a table into ranges itself |
+| deferrable foreign key | native | **refused** | Every foreign key is checked at the end of its statement |
+| `cidr`, `macaddr`, `tstzrange`, `hstore` | native | **refused** | Not types CockroachDB has. Each refusal names what to use |
+| `json` | text kept as written | **refused** | Accepted and stored as `jsonb`, which keeps no key order, duplicate keys or whitespace — use `jsonb` |
+
+### CockroachDB: what works today
+
+| command | CockroachDB |
+|---|---|
+| `storm ddl -dialect cockroach` | works |
+| `storm portable cockroach` | works |
+| `storm generate -dialect cockroach` | **works** |
+| `storm import` / `diff` / `verify` / `explain` / `watch` | refuse — CockroachDB's `pg_catalog` is an emulation that differs where storm's introspection reads it (a foreign key's actions, for one), so it needs a reader of its own |
+| `migrate.Auto` | refuses with `migrate.ErrCockroach`, recognising the server by the `crdb_version` it reports at login — CockroachDB's `pg_advisory_lock` is accepted and does nothing, so automigrate's one-applier guarantee would not exist there |
+| `storm.SQL` | refused — validated only by a server of the target's kind, and storm's PostgreSQL check prepares into a scratch schema in a way CockroachDB does not accept |
+
 ## Why this strengthens the thesis rather than diluting it
 
 GORM, Ent, and Bun branch on dialect **per query, at runtime**, because they
@@ -148,30 +195,30 @@ feature, the target, and the source line. It never fails on a customer's install
 
 `✓` native · `~` emulated by a lowering pass · `✗` generation error
 
-| | Postgres | MySQL 8 | MariaDB 10.6 | SQL Server | Oracle 19 | SQLite 3.45 | MongoDB 7 |
-|---|---|---|---|---|---|---|---|
-| Placeholder | `$1` | `?` | `?` | `@p1` | `:1` | `?` | BSON |
-| Ident quote | `"` | `` ` `` | `` ` `` | `[ ]` | `"` | `"` | — |
-| Max ident | 63 | 64 | 64 | 128 | 128 (30 pre-12.2) | none | — |
-| `RETURNING` | ✓ | ✗ → `~` | ✓ insert/delete | ✓ `OUTPUT` | ✓ `RETURNING INTO` | ✓ | `~` findAndModify |
-| CTE | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ |
-| Recursive CTE | ✓ | ✓ | ✓ | ✓ | ✓ (+`CONNECT BY`) | ✓ | `~` `$graphLookup` |
-| Window fns | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | `~` `$setWindowFields` |
-| `LATERAL` | ✓ | ✓ 8.0.14+ | ✗ | ✓ `APPLY` | ✓ 12c+ | ✗ → `~` window | `~` `$lookup` pipeline |
-| Array bind | ✓ `= ANY($1)` | `~` expand | `~` expand | `~` TVP/expand | `~` expand | `~` `json_each` | ✓ `$in` |
-| Upsert | ✓ `ON CONFLICT` | ✓ `ON DUP KEY` | ✓ | ✓ `MERGE` | ✓ `MERGE` | ✓ `ON CONFLICT` | ✓ `upsert:true` |
-| Bulk load | ✓ `COPY` | `~` emulated | `~` emulated | ✓ **bcp**, implemented | ✓ array DML | `~` multi-row `INSERT` | ✓ `bulkWrite` |
-| Non-equi join | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ |
-| Foreign keys | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ |
-| Multi-stmt tx | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ (one writer) | `~` replica set |
-| Index methods | btree, hash, gin, gist, spgist, brin | btree, hash, fulltext | btree, hash, fulltext | clustered/nonclustered, columnstore | btree, bitmap | btree | single, compound, text |
-| Full-text search | ✓ `tsvector`: `Matches`, `WebSearch` | ✓ `FULLTEXT`: `Matches` | ✓ `FULLTEXT`: `Matches` | ✗ | ✗ | ✗ | ✗ |
-| Partial index | ✓ `WHERE` | ✗ | ✗ | ✓ filtered | ✗ (function-based) | ✓ `WHERE` | ✓ `partialFilterExpression` |
-| Covering index | ✓ `INCLUDE` | `~` trailing keys | `~` trailing keys | ✓ `INCLUDE` | `~` trailing keys | `~` trailing keys | ✗ |
-| Expression index | ✓ | ✓ 8.0.13+ | ✓ | ✓ computed column | ✓ | ✓ | ✗ |
-| Operator class / prefix | ✓ opclass, collation | ✓ prefix length | ✓ prefix length | ✗ | ✗ | collation (`BINARY`, `NOCASE`, `RTRIM`) | ✗ |
-| Unique NULLs | distinct, or `NULLS NOT DISTINCT` (15+) | distinct | distinct | one NULL | distinct | distinct | `sparse` |
-| Concurrent build | ✓ `CONCURRENTLY` | ✓ online DDL | ✓ | ✓ `ONLINE` | ✓ `ONLINE` | ✗ | ✓ background |
+| | Postgres | MySQL 8 | MariaDB 10.6 | SQL Server | Oracle 19 | SQLite 3.45 | MongoDB 7 | CockroachDB 25.2 |
+|---|---|---|---|---|---|---|---|---|
+| Placeholder | `$1` | `?` | `?` | `@p1` | `:1` | `?` | BSON | `$1` |
+| Ident quote | `"` | `` ` `` | `` ` `` | `[ ]` | `"` | `"` | — | `"` |
+| Max ident | 63 | 64 | 64 | 128 | 128 (30 pre-12.2) | none | — | none |
+| `RETURNING` | ✓ | ✗ → `~` | ✓ insert/delete | ✓ `OUTPUT` | ✓ `RETURNING INTO` | ✓ | `~` findAndModify | ✓ |
+| CTE | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ | ✓ |
+| Recursive CTE | ✓ | ✓ | ✓ | ✓ | ✓ (+`CONNECT BY`) | ✓ | `~` `$graphLookup` | ✓ |
+| Window fns | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | `~` `$setWindowFields` | ✓ |
+| `LATERAL` | ✓ | ✓ 8.0.14+ | ✗ | ✓ `APPLY` | ✓ 12c+ | ✗ → `~` window | `~` `$lookup` pipeline | ✓ |
+| Array bind | ✓ `= ANY($1)` | `~` expand | `~` expand | `~` TVP/expand | `~` expand | `~` `json_each` | ✓ `$in` | ✓ `= ANY($1)` |
+| Upsert | ✓ `ON CONFLICT` | ✓ `ON DUP KEY` | ✓ | ✓ `MERGE` | ✓ `MERGE` | ✓ `ON CONFLICT` | ✓ `upsert:true` | ✓ `ON CONFLICT` |
+| Bulk load | ✓ `COPY` | `~` emulated | `~` emulated | ✓ **bcp**, implemented | ✓ array DML | `~` multi-row `INSERT` | ✓ `bulkWrite` | `~` multi-row `INSERT` |
+| Non-equi join | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ | ✓ |
+| Foreign keys | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ | ✓ (not deferrable) |
+| Multi-stmt tx | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ (one writer) | `~` replica set | ✓ serializable |
+| Index methods | btree, hash, gin, gist, spgist, brin | btree, hash, fulltext | btree, hash, fulltext | clustered/nonclustered, columnstore | btree, bitmap | btree | single, compound, text | ordered, inverted (`gin`); hash/brin → ordered |
+| Full-text search | ✓ `tsvector`: `Matches`, `WebSearch` | ✓ `FULLTEXT`: `Matches` | ✓ `FULLTEXT`: `Matches` | ✗ | ✗ | ✗ | ✗ | ✗ |
+| Partial index | ✓ `WHERE` | ✗ | ✗ | ✓ filtered | ✗ (function-based) | ✓ `WHERE` | ✓ `partialFilterExpression` | ✓ `WHERE` |
+| Covering index | ✓ `INCLUDE` | `~` trailing keys | `~` trailing keys | ✓ `INCLUDE` | `~` trailing keys | `~` trailing keys | ✗ | ✓ `STORING` |
+| Expression index | ✓ | ✓ 8.0.13+ | ✓ | ✓ computed column | ✓ | ✓ | ✗ | ✓ |
+| Operator class / prefix | ✓ opclass, collation | ✓ prefix length | ✓ prefix length | ✗ | ✗ | collation (`BINARY`, `NOCASE`, `RTRIM`) | ✗ | trigram only; others dropped |
+| Unique NULLs | distinct, or `NULLS NOT DISTINCT` (15+) | distinct | distinct | one NULL | distinct | distinct | `sparse` | distinct (no `NULLS NOT DISTINCT`) |
+| Concurrent build | ✓ `CONCURRENTLY` | ✓ online DDL | ✓ | ✓ `ONLINE` | ✓ `ONLINE` | ✗ | ✓ background | ✓ always online |
 
 ## Sharding is not a dialect concern
 

@@ -902,6 +902,9 @@ func (g *gen) lockMethods() {
 		g.p("// %s", line)
 	}
 	for m := 1; m < g.lw.NumLockModes; m++ {
+		if g.lw.LockOmitted != nil && g.lw.LockOmitted(m) {
+			continue
+		}
 		g.p("")
 		g.p("// %s locks the rows this query returns, and %s",
 			g.lw.LockName(m), g.lw.LockDoc(m))

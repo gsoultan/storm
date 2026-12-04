@@ -422,6 +422,34 @@ jobs:
         working-directory: internal/sqlitecheck
         run: go test -race -count=1 ./...
 
+  # CockroachDB. PostgreSQL's wire, so the runtime is caduceusdrv; what is
+  # proven here is what differs — compile/crdbddl's DDL applies, and packages
+  # generated for -dialect cockroach run the fixtures every target runs.
+  # Started by hand rather than as a service container, as MongoDB is: a
+  # service cannot be given start-single-node.
+  cockroach:
+    runs-on: ubuntu-latest
+    env:
+      STORM_CRDB_DSN: postgres://root@127.0.0.1:26257/defaultdb?sslmode=disable
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.4'
+          cache: true
+
+      - name: start cockroachdb
+        run: |
+          docker run -d --name crdb -p 26257:26257 cockroachdb/cockroach:v25.2.0 start-single-node --insecure
+          for i in $(seq 1 60); do
+            docker exec crdb ./cockroach sql --insecure -e 'SELECT 1' >/dev/null 2>&1 && break
+            sleep 1
+          done
+
+      - name: the cockroachdb target
+        if: ${{ !cancelled() }}
+        run: ./scripts/check/cockroach.sh
+
   sqlserver:
     runs-on: ubuntu-latest
     services:

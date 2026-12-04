@@ -62,6 +62,36 @@ Each fix ships a test that fails before it and passes after.
   return `runtime.ErrShape` naming it, as the byte families already did.
   Regenerate SQLite and Oracle packages to pick this up.
 
+### Added: CockroachDB as a target
+
+`storm generate -dialect cockroach`, `storm ddl -dialect cockroach` and
+`storm portable cockroach`. CockroachDB speaks PostgreSQL's protocol, so a
+generated package runs over `runtime/caduceusdrv` with PostgreSQL's decoders
+and `compile/pgsql`'s SQL; `compile/cockroach` and `compile/crdbddl` hold only
+what differs, and `codegen`'s `cockroachLowering` overrides only those fields.
+The relation, soft-delete, set-based-write and bounded-purge fixtures pass
+against CockroachDB 25.2, and a new CI job (`scripts/check/cockroach.sh`)
+holds them there.
+
+- **Not generated:** `ForUpdateSkipLocked`, `ForShareSkipLocked` and `Take`.
+  CockroachDB locks the rows a read has already chosen, after its limit, so a
+  capped skip-locked read returns nothing while another worker holds the
+  first row instead of stepping to the next. `LockTables` is not generated
+  either (no `LOCK TABLE`); `LockTimeout` is.
+- **Refused at generate time:** grouping sets, `ROLLUP`, `CUBE` and
+  `GROUPING()`; exclusion constraints, `NULLS NOT DISTINCT`, index-key
+  collations, declarative partitioning, deferrable foreign keys, and the
+  types `cidr`, `macaddr`, `tstzrange`, `hstore` and `json`.
+- **Widened:** hash and brin indexes become ordered ones; `text_pattern_ops`,
+  `jsonb_path_ops` and storage parameters are dropped. `INCLUDE` is
+  `STORING`, an invisible index is `NOT VISIBLE`, a serial is an identity
+  column at its declared width, and `DeleteBatch` names rows by primary key
+  where PostgreSQL uses `ctid`.
+- `migrate.Auto` refuses a CockroachDB server with `migrate.ErrCockroach`:
+  its `pg_advisory_lock` does nothing, so concurrent appliers would not be
+  serialised. `import`, `diff`, `verify`, `explain`, `watch` and `storm.SQL`
+  refuse `-dialect cockroach`.
+
 ### Changed: caduceus v0.2.4
 
 storm's Postgres driver moves from caduceus v0.2.2 to v0.2.4 (the root module,

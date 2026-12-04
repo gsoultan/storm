@@ -126,6 +126,17 @@ destructive guard kept step by step and foreign keys checked before the
 commit. [docs/DIALECTS.md](docs/DIALECTS.md#sqlite-what-works-today) lists
 what differs.
 
+**CockroachDB is a runtime target, through the PostgreSQL client.**
+`storm generate -dialect cockroach` emits the same table API over
+`runtime/caduceusdrv`: CockroachDB speaks PostgreSQL's protocol, so the
+decoders and almost all of the SQL are PostgreSQL's, and `storm ddl -dialect
+cockroach` renders the DDL it accepts. What it cannot do faithfully — grouping
+sets, `LOCK TABLE`, and the skip-locked queue claim, which CockroachDB applies
+after a read's limit — is not generated, and the DDL constructs it lacks are
+refused by name. The migration commands are PostgreSQL's only.
+[docs/DIALECTS.md](docs/DIALECTS.md#what-differs-on-cockroachdb-and-why) lists
+what differs.
+
 **MongoDB is a back end, not a dialect**
 ([ADR-0004](docs/adr/0004-mongodb-as-backend.md)), and unreleased.
 `storm generate -dialect mongo` emits the same table API — the statements are

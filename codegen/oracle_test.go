@@ -46,11 +46,13 @@ var optional = map[string]string{
 	"SubtractStepFrag":        "ditto",
 	"IfNoStepFrag":            "ditto",
 	"AndStepExists":           "ditto",
+	"LockOmitted":             "a back end with a faithful form for every lock mode",
 }
 
 func TestEveryDialectFillsTheSeam(t *testing.T) {
 	for _, d := range []Dialect{
 		DialectPostgres, DialectMySQL, DialectMariaDB, DialectMSSQL, DialectOracle, DialectSQLite,
+		DialectCockroach,
 	} {
 		l := loweringFor(d)
 		v := reflect.ValueOf(l)
@@ -82,6 +84,8 @@ func TestOnlyOracleReadsTheValueShape(t *testing.T) {
 		DialectMSSQL:    {"[][]byte", "RawValues"},
 		DialectOracle:   {"[]any", "Values"},
 		DialectSQLite:   {"[]any", "Values"},
+		// PostgreSQL's wire, read through caduceus: the byte family.
+		DialectCockroach: {"[][]byte", "RawValues"},
 	}
 	for d, w := range want {
 		dec := decodersFor(d, "github.com/gsoultan/storm/v2")

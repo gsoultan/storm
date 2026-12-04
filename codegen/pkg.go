@@ -641,7 +641,7 @@ func batchTopColumns(s *schema.Schema, table string, in []string) []string {
 // writing them and holds new ones off until it commits. A queue that would
 // rather fail than wait bounds the wait instead.
 func (g *gen) emitTableLocks(lw lowering, s *schema.Schema, names []string) (timeout, tables bool) {
-	if lw.LockTables == nil || lw.LockTimeout == nil {
+	if lw.LockTimeout == nil {
 		return false, false
 	}
 	g.p("const lockTimeoutSQL = %q", lw.LockTimeout())
@@ -668,7 +668,9 @@ func (g *gen) emitTableLocks(lw lowering, s *schema.Schema, names []string) (tim
 			lockable = append(lockable, t)
 		}
 	}
-	if len(lockable) == 0 {
+	if len(lockable) == 0 || lw.LockTables == nil {
+		// A back end with a lock timeout and no LOCK TABLE — CockroachDB —
+		// has LockTimeout and no LockTables.
 		return true, false
 	}
 	open, sep, modes := lw.LockTables()
