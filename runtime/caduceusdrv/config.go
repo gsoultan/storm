@@ -46,6 +46,12 @@ type PoolConfig struct {
 	// DefaultAcquireTimeout; negative waits as long as the context allows.
 	AcquireTimeout time.Duration
 
+	// ConnectTimeout bounds opening one connection: dialling, TLS and login.
+	// It applies when the connection's own setting (connect_timeout in the
+	// DSN, or Conn.ConnectTimeout) is unset. Zero means DefaultConnectTimeout;
+	// negative leaves the dial bounded only by the caller's context.
+	ConnectTimeout time.Duration
+
 	// StatementCacheCapacity is caduceus's: how many prepared statements each
 	// connection keeps on the server. Zero is caduceus's default; negative
 	// keeps none, which PgBouncer in transaction pooling mode needs.
@@ -174,6 +180,15 @@ func (c PoolConfig) resolve() (PoolConfig, error) {
 			c.MaxConnIdleTime = parsed.MaxConnIdleTime
 		}
 	}
+	// A connection with no timeout of its own gets the pool's. Without one, a
+	// request whose context has no deadline (a background job, a migration
+	// at startup) waits out the operating system's TCP timeout, minutes, on a
+	// host that drops packets, and AcquireTimeout does not cover the dial.
+	if c.Conn.ConnectTimeout == 0 && c.connectTimeout() > 0 {
+		conn := c.Conn.Copy()
+		conn.ConnectTimeout = c.connectTimeout()
+		c.Conn = conn
+	}
 	if c.Database != "" || len(c.RuntimeParams) > 0 {
 		conn := c.Conn.Copy()
 		if c.Database != "" {
@@ -197,6 +212,19 @@ func (c PoolConfig) resolve() (PoolConfig, error) {
 // pool under a burst still serves, short enough that a leak is reported
 // rather than hung on.
 const DefaultAcquireTimeout = 30 * time.Second
+
+// DefaultConnectTimeout is ConnectTimeout's zero.
+const DefaultConnectTimeout = 10 * time.Second
+
+func (c PoolConfig) connectTimeout() time.Duration {
+	switch {
+	case c.ConnectTimeout == 0:
+		return DefaultConnectTimeout
+	case c.ConnectTimeout < 0:
+		return 0
+	}
+	return c.ConnectTimeout
+}
 
 func (c PoolConfig) acquireTimeout() time.Duration {
 	switch {

@@ -25,6 +25,8 @@ type fakeTx struct {
 	commits   int
 	rollbacks int
 	commitErr error
+	// rollCtxErr is the context's error as Rollback saw it.
+	rollCtxErr error
 }
 
 func (t *fakeTx) Query(context.Context, string, []any) (runtime.Rows, error) { return nil, nil }
@@ -35,8 +37,12 @@ func (t *fakeTx) CopyFrom(context.Context, string, []string, runtime.CopySource)
 func (t *fakeTx) Batch(context.Context, []runtime.BatchOp, func(int, runtime.Rows, int64, error) error) error {
 	return nil
 }
-func (t *fakeTx) Commit(context.Context) error   { t.commits++; return t.commitErr }
-func (t *fakeTx) Rollback(context.Context) error { t.rollbacks++; return nil }
+func (t *fakeTx) Commit(context.Context) error { t.commits++; return t.commitErr }
+func (t *fakeTx) Rollback(ctx context.Context) error {
+	t.rollbacks++
+	t.rollCtxErr = ctx.Err()
+	return nil
+}
 
 type fakeDB struct {
 	name     string
@@ -499,5 +505,20 @@ func TestEveryShardGetsItsOwnBound(t *testing.T) {
 		if dbs[i].(*fakeDB).name != string(rune('a'+i)) {
 			t.Fatalf("shard %d holds the wrong executor", i)
 		}
+	}
+}
+
+// A rollback sent on the caller's ctx, which is most often why fn failed,
+// would never leave the client; InTx rolls back on a context of its own.
+func TestInTxRollsBackOnALiveContextWhenTheCallersHasEnded(t *testing.T) {
+	db := &fakeDB{}
+	s, _ := New(Modulo(1), db)
+	ctx, cancel := context.WithCancel(t.Context())
+	_ = s.InTx(ctx, Int64Key(1), func(Bound) error { cancel(); return ctx.Err() })
+	if db.tx == nil || db.tx.rollbacks != 1 {
+		t.Fatal("InTx did not roll back")
+	}
+	if db.tx.rollCtxErr != nil {
+		t.Fatalf("the rollback was sent on a context that had ended: %v", db.tx.rollCtxErr)
 	}
 }

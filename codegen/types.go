@@ -334,7 +334,7 @@ func decodeExprIn(c *schema.Column, i int, d decoders) string {
 			// interleaved-null bytes verbatim — which compiles, runs, and
 			// produces mojibake for every row in the database.
 			if d.text != nil {
-				return d.text(f, i)
+				return guard + d.text(f, i)
 			}
 			return fmt.Sprintf("r.%s = sl.Str(rv[%d])", f, i)
 		}
@@ -355,7 +355,7 @@ func decodeExprIn(c *schema.Column, i int, d decoders) string {
 	if c.NotNull {
 		if k == kindUUID {
 			if d.uuid != nil {
-				return d.uuid(f, i)
+				return guard + d.uuid(f, i)
 			}
 			return guard + fmt.Sprintf("copy(r.%s[:], rv[%d])", f, i)
 		}
@@ -392,6 +392,9 @@ func decodeExprIn(c *schema.Column, i int, d decoders) string {
 // say — still decode each other's bytes into a plausible number; that drift
 // is `storm verify`'s to find, and this check does not claim otherwise.
 func shapeGuard(c *schema.Column, i int, d decoders, k kind) string {
+	if d.rowType == "[]any" {
+		return valueGuard(c, i, k)
+	}
 	if w, ok := d.minWidth[k]; ok {
 		if c.NotNull {
 			return fmt.Sprintf("if len(rv[%d]) < %d {\n\t\treturn runtime.ShapeErr(%q, %q, %d, rv[%d])\n\t}\n\t",
@@ -410,6 +413,34 @@ func shapeGuard(c *schema.Column, i int, d decoders, k kind) string {
 	}
 	return fmt.Sprintf("if b := rv[%d]; b != nil && len(b) != %d {\n\t\treturn runtime.ShapeErr(%q, %q, %d, b)\n\t}\n\t",
 		i, w, c.Name, c.Type.SQL(), w)
+}
+
+// valueGuard is shapeGuard for the value family (SQLite, Oracle), whose
+// decoders for these kinds cannot fail and so read a NULL, a wrong type or an
+// unparseable string as a plausible zero. The check is valdec's, before the
+// decode; kinds whose decoder is already fallible need none.
+func valueGuard(c *schema.Column, i int, k kind) string {
+	var call string
+	switch k {
+	case kindInt8:
+		call = "WantInt(rv[%d], 64, "
+	case kindInt4:
+		call = "WantInt(rv[%d], 32, "
+	case kindInt2:
+		call = "WantInt(rv[%d], 16, "
+	case kindFloat4, kindFloat8:
+		call = "WantFloat(rv[%d], "
+	case kindBool:
+		call = "WantBool(rv[%d], "
+	case kindUUID:
+		call = "WantUUID(rv[%d], "
+	case kindText:
+		call = "WantText(rv[%d], "
+	default:
+		return ""
+	}
+	return fmt.Sprintf("if err := valdec."+call+"%t, %q, %q); err != nil {\n\t\treturn err\n\t}\n\t",
+		i, c.NotNull, c.Name, c.Type.SQL())
 }
 
 // nullName is the family's nullable wrapper for a kind whose decoder is

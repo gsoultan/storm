@@ -26,6 +26,8 @@ type txStub struct {
 	commitErr error
 	rollErr   error
 	done      bool
+	// rollCtxErr is the context's error as Rollback saw it.
+	rollCtxErr error
 }
 
 func (t *txStub) Query(context.Context, string, []any) (Rows, error) { return nil, nil }
@@ -46,8 +48,9 @@ func (t *txStub) Commit(context.Context) error {
 	return t.commitErr
 }
 
-func (t *txStub) Rollback(context.Context) error {
+func (t *txStub) Rollback(ctx context.Context) error {
 	t.rollbacks++
+	t.rollCtxErr = ctx.Err()
 	if t.done {
 		return nil
 	}
@@ -195,5 +198,33 @@ func TestInTxReturnsTheCommitError(t *testing.T) {
 	}
 	if tx.rollbacks != 0 {
 		t.Errorf("rollbacks = %d, want 0 after a failed commit", tx.rollbacks)
+	}
+}
+
+// The usual reason fn fails is that ctx ran out. A rollback sent on that
+// same ctx fails before it reaches the server, leaving the transaction open
+// there with its locks, so InTx rolls back on a context of its own.
+func TestInTxRollsBackOnALiveContextWhenTheCallersHasEnded(t *testing.T) {
+	type key struct{}
+	for _, panics := range []bool{false, true} {
+		tx := &txStub{}
+		db := &dbStub{tx: tx}
+		ctx, cancel := context.WithCancel(context.WithValue(t.Context(), key{}, "trace"))
+		func() {
+			defer func() { _ = recover() }()
+			_ = InTx(ctx, db, func(Executor) error {
+				cancel()
+				if panics {
+					panic("boom")
+				}
+				return ctx.Err()
+			})
+		}()
+		if tx.rollbacks != 1 {
+			t.Fatalf("panics=%v: rollbacks = %d, want 1", panics, tx.rollbacks)
+		}
+		if tx.rollCtxErr != nil {
+			t.Fatalf("panics=%v: the rollback was sent on a context that had ended: %v", panics, tx.rollCtxErr)
+		}
 	}
 }
