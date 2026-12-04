@@ -55,6 +55,7 @@ import (
 	"github.com/gsoultan/storm/v2/codegen"
 	"github.com/gsoultan/storm/v2/codegen/mongo"
 	"github.com/gsoultan/storm/v2/compile/chddl"
+	"github.com/gsoultan/storm/v2/compile/cqlddl"
 	"github.com/gsoultan/storm/v2/compile/crdbddl"
 	"github.com/gsoultan/storm/v2/compile/liteddl"
 	"github.com/gsoultan/storm/v2/compile/mgddl"
@@ -140,12 +141,12 @@ usage:
                                   migrations (functions, views the model omits)
   storm watch <dir>               regenerate on save; leave it running while you edit
   storm models                    what discovery found, and which rule matched
-  storm portable <dialect>        fail if the model does not port (mysql, mariadb, mssql, oracle, sqlite, cockroach, clickhouse, mongo)
+  storm portable <dialect>        fail if the model does not port (mysql, mariadb, mssql, oracle, sqlite, cockroach, clickhouse, cassandra, mongo)
   storm lint                      cost every named plan in round trips; fail over the budget
   storm explain                   plan every statement; flag large seq scans (PostgreSQL 16+)
 
 flags:
-  -dialect    the engine to generate for: postgres (default), mysql, mariadb, mssql, oracle, sqlite, cockroach, clickhouse, mongo.
+  -dialect    the engine to generate for: postgres (default), mysql, mariadb, mssql, oracle, sqlite, cockroach, clickhouse, cassandra, mongo.
               ddl and generate honour it; diff, verify, explain and import
               read a live PostgreSQL catalogue and have no other form
   -dsn        PostgreSQL connection string (or $STORM_DSN)
@@ -211,7 +212,7 @@ func run(args []string) error {
 	down := fs.Bool("down", false, "diff: write a .down.sql beside each .up.sql that undoes it")
 	dryRun := fs.Bool("dry-run", false, "diff: print the files it would write, and write nothing")
 	dialectName := fs.String("dialect", "postgres",
-		"the engine to generate for: postgres, mysql, mariadb, mssql, oracle, sqlite, cockroach, clickhouse or mongo")
+		"the engine to generate for: postgres, mysql, mariadb, mssql, oracle, sqlite, cockroach, clickhouse, cassandra or mongo")
 	// Flags may appear ANYWHERE, including after a positional argument.
 	//
 	// Go's flag package stops at the first non-flag, so `storm diff init
@@ -1242,6 +1243,14 @@ func parseDialect(name string) (target, error) {
 			check:   chddl.Check,
 			ddl:     chddl.Create,
 		}, nil
+	case "cassandra", "scylla", "scylladb", "cql":
+		// SQLite's SQL, run in a mirror over Cassandra's rows: the DDL is
+		// Cassandra's storage plus the mirror's SQLite DDL, recorded in it.
+		return target{
+			dialect: codegen.DialectCassandra,
+			check:   cqlddl.Check,
+			ddl:     cqlddl.Create,
+		}, nil
 	case "mongo", "mongodb":
 		// A back end rather than a dialect (ADR-0004): the "DDL" is the
 		// collections' validators and indexes, as commands.
@@ -1252,7 +1261,7 @@ func parseDialect(name string) (target, error) {
 		}, nil
 	}
 	return target{}, fmt.Errorf(
-		"unknown dialect %q — storm knows postgres, mysql, mariadb, mssql, oracle, sqlite, cockroach, clickhouse and mongo", name)
+		"unknown dialect %q — storm knows postgres, mysql, mariadb, mssql, oracle, sqlite, cockroach, clickhouse, cassandra and mongo", name)
 }
 
 // rawCheckable reports whether storm.SQL declarations can be validated against
@@ -1341,6 +1350,14 @@ func portable(dialect string, model *schema.Schema) error {
 		}
 		fmt.Printf("✓ %d table(s) port to %s\n", len(model.Tables), dialect)
 		return nil
+	case "cassandra", "scylla", "scylladb", "cql":
+		// SQLite's list: every statement runs in an in-memory SQLite, so
+		// what does not port is what SQLite cannot hold.
+		if err := cqlddl.Check(model); err != nil {
+			return err
+		}
+		fmt.Printf("✓ %d table(s) port to %s\n", len(model.Tables), dialect)
+		return nil
 	case "mongo", "mongodb":
 		// The longest list, and the most honest one: a document store differs
 		// in SHAPE, so most refusals are constructs storm will not pretend to
@@ -1353,7 +1370,7 @@ func portable(dialect string, model *schema.Schema) error {
 		return nil
 	}
 	return fmt.Errorf(
-		"unknown dialect %q — storm knows postgres, mysql, mariadb, mssql, oracle, sqlite, cockroach, clickhouse and mongo", dialect)
+		"unknown dialect %q — storm knows postgres, mysql, mariadb, mssql, oracle, sqlite, cockroach, clickhouse, cassandra and mongo", dialect)
 }
 
 // packageFor generates the tree for o.Dialect. MongoDB has a generator of its

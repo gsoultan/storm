@@ -1,7 +1,7 @@
 ---
 tags: [storm, dialects, portability]
 updated: 2026-12-04
-status: implemented for PostgreSQL, MySQL 8, MariaDB, SQL Server, Oracle (SQL-only), SQLite, CockroachDB, ClickHouse and MongoDB
+status: implemented for PostgreSQL, MySQL 8, MariaDB, SQL Server, Oracle (SQL-only), SQLite, CockroachDB, ClickHouse, Cassandra/ScyllaDB and MongoDB
 ---
 
 # Targets: SQL dialects and document stores
@@ -197,6 +197,47 @@ a rollup, and a column's own value, not a same-named alias's, in a `WHERE`.
 | `storm generate -dialect clickhouse` | **works** |
 | `storm import` / `diff` / `verify` / `explain` / `watch`, `migrate.Auto` | refuse — PostgreSQL's catalogue and advisory lock |
 | `storm.SQL` | refused — validated only by a server of the target's kind |
+
+## Cassandra and ScyllaDB run SQLite's SQL
+
+Measured 2026-12-04 against Cassandra 5.0 and ScyllaDB 2025.1, and gated in
+CI against both (`scripts/check/cassandra.sh`). Cassandra answers almost
+nothing storm asks — no joins, no aggregates over arbitrary columns, no
+subqueries, no unique or foreign keys, no multi-row transactions — so this
+target does not ask it to. A package generated for `-dialect cassandra` is
+the SQLite package, byte for byte, and `runtime/caduceusdrv/cqldrv` runs each
+statement in a **mirror**: an in-memory SQLite database, built from the DDL
+`compile/cqlddl` recorded in the keyspace, into which the tables the
+statement names are read from Cassandra. SQLite answers, and what the
+statement changed is written back. Every answer is the SQLite target's,
+because it is SQLite giving it; the relation and soft-delete fixtures
+`internal/sqlitecheck` runs pass unchanged with Cassandra holding the rows.
+
+The SQLite driver is the program's, as on the SQLite target
+(`modernc.org/sqlite` in the tests); `cqldrv.NewPool` takes a function that
+opens an empty in-memory database.
+
+| Construct | SQLite | Cassandra / ScyllaDB | Why |
+|---|---|---|---|
+| Storage | a file | **one table per model**, keyed by the model's primary key as one partition key | Every column in the form the mirror holds it: uuid, boolean, smallint/int/bigint, blob, and double for floats and decimals (SQLite's own 64-bit float) natively; timestamps, dates, times, enums and documents as text, exactly as SQLite stores them |
+| The mirror's DDL | — | **`_storm_schema`**, written by `storm ddl -dialect cassandra` | A pool needs the keyspace and nothing else; `Pool.Refresh` reads it again after DDL |
+| Reads | an index | **whole tables** | A statement reads every row of every table it names (quoted or bare), and a write every table a foreign key joins to those, transitively. That is what lets a unique key, a foreign key, a cascade, an aggregate or a join answer as SQLite does. The cost is linear in the tables named, not in the rows returned: right for small tables, slow for large ones |
+| Writes | the statement | **one LOGGED BATCH** of upserts and deletes by primary key | Applied all or nothing. A change of more than 100 rows is several batches and is then not atomic |
+| Transactions | yes | **yes, up to Cassandra** | `StartTx` pins a mirror: statements see each other's writes, `Rollback` discards them before anything reaches Cassandra, and `Commit` writes them as one batch. Nothing is locked in Cassandra, so a write made elsewhere between a transaction's first read and its commit is overwritten by the commit, row by row: the last writer wins |
+| Unique, foreign keys, `CHECK`, defaults, `ON DELETE` | enforced | **enforced by the mirror** | Over every row, since the tables are read whole; between two concurrent writers, last writer wins |
+| `RETURNING`, upsert, joins, aggregates, windows, recursion, unions | SQLite's | the same | Run by SQLite |
+| Row locks | none | none | As on SQLite |
+| Bulk load | multi-row `INSERT` | the same, into the mirror, then one write-back | |
+| Constraint errors | SQLite's text | the same | As on SQLite, they are not mapped to `runtime.ErrUniqueViolation` and the rest |
+
+### Cassandra: what works today
+
+| command | Cassandra / ScyllaDB |
+|---|---|
+| `storm ddl -dialect cassandra` (or `scylla`) | works — CQL tables, then `_storm_schema` rows |
+| `storm portable cassandra` | works — SQLite's list |
+| `storm generate -dialect cassandra` | **works** |
+| `storm import` / `diff` / `verify` / `explain` / `watch`, `migrate.Auto`, `storm.SQL` | refuse |
 
 ## Why this strengthens the thesis rather than diluting it
 

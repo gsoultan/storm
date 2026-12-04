@@ -288,6 +288,11 @@ type upsertLowering struct {
 }
 
 func loweringFor(d Dialect) lowering {
+	if d == DialectCassandra {
+		l := sqliteLowering()
+		l.name = "cassandra"
+		return l
+	}
 	switch d {
 	case DialectMySQL:
 		return mysqlLowering()

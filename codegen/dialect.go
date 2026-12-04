@@ -93,7 +93,25 @@ const (
 	// DialectClickHouse targets ClickHouse 26.8 and later, through
 	// database/sql and caduceus's driver; see compile/clickhouse.
 	DialectClickHouse
+	// DialectCassandra targets Apache Cassandra 4 and later and ScyllaDB.
+	//
+	// The package generated is SQLite's, statement for statement, and so are
+	// its decoders: runtime/caduceusdrv/cqldrv runs each statement in an
+	// in-memory SQLite mirror of the rows it touches, read from Cassandra
+	// through caduceus, and writes the mirror's changes back as one logged
+	// batch. Cassandra stores; SQLite answers. Only the DDL is the target's
+	// own (compile/cqlddl).
+	DialectCassandra
 )
+
+// engine is the dialect whose SQL and decoders a package is generated with:
+// itself, except for a target that runs another's.
+func (d Dialect) engine() Dialect {
+	if d == DialectCassandra {
+		return DialectSQLite
+	}
+	return d
+}
 
 func (d Dialect) String() string {
 	switch d {
@@ -113,6 +131,8 @@ func (d Dialect) String() string {
 		return "cockroach"
 	case DialectClickHouse:
 		return "clickhouse"
+	case DialectCassandra:
+		return "cassandra"
 	}
 	return "postgres"
 }
@@ -232,6 +252,7 @@ func (d decoders) batchRows() (param, convert string) {
 }
 
 func decodersFor(d Dialect, runtimeImport string) decoders {
+	d = d.engine()
 	// ClickHouse is read through database/sql as SQLite and Oracle are, and
 	// runtime/chdrv hands every value over in the shapes valdec takes.
 	if d == DialectClickHouse {

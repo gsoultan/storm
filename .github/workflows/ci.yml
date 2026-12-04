@@ -422,6 +422,53 @@ jobs:
         working-directory: internal/sqlitecheck
         run: go test -race -count=1 ./...
 
+  # Cassandra and ScyllaDB. A package generated for -dialect cassandra is
+  # SQLite's, run by runtime/caduceusdrv/cqldrv in an in-memory SQLite mirror
+  # of the rows each statement touches, so the live suite is a module of its
+  # own that brings the SQLite driver, as internal/sqlitecheck does. Both
+  # servers run it: the adapter's contract and the shared fixtures.
+  cassandra:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        server:
+          - name: cassandra
+            image: cassandra:5.0
+            ready: cqlsh -e 'SELECT release_version FROM system.local'
+          - name: scylla
+            image: scylladb/scylla:2025.1
+            args: --smp 1 --memory 1G --overprovisioned 1 --developer-mode 1
+            ready: cqlsh -e 'SELECT release_version FROM system.local'
+    env:
+      STORM_CQL_DSN: cassandra://127.0.0.1:9042
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.4'
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            internal/cassandracheck/go.sum
+
+      - name: start ${{ matrix.server.name }}
+        run: |
+          docker run -d --name cql -p 9042:9042 ${{ matrix.server.image }} ${{ matrix.server.args }}
+          for i in $(seq 1 120); do
+            docker exec cql ${{ matrix.server.ready }} >/dev/null 2>&1 && break
+            sleep 2
+          done
+
+      - name: vet
+        if: ${{ !cancelled() }}
+        working-directory: internal/cassandracheck
+        run: go vet ./...
+
+      - name: the cassandra target on ${{ matrix.server.name }}
+        if: ${{ !cancelled() }}
+        run: ./scripts/check/cassandra.sh
+
   # CockroachDB. PostgreSQL's wire, so the runtime is caduceusdrv; what is
   # proven here is what differs — compile/crdbddl's DDL applies, and packages
   # generated for -dialect cockroach run the fixtures every target runs.

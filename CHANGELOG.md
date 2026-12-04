@@ -62,6 +62,28 @@ Each fix ships a test that fails before it and passes after.
   return `runtime.ErrShape` naming it, as the byte families already did.
   Regenerate SQLite and Oracle packages to pick this up.
 
+### Added: Cassandra and ScyllaDB as a target
+
+`storm generate -dialect cassandra` (also `scylla`), `storm ddl` and
+`storm portable`. The generated package is SQLite's, byte for byte.
+`runtime/caduceusdrv/cqldrv` runs each statement in an in-memory SQLite
+mirror (the SQLite driver is the program's): the tables it names, and for a
+write every table a foreign key joins to them, are read from Cassandra
+through caduceus; SQLite runs the statement; what changed is written back as
+upserts and deletes by primary key in one LOGGED BATCH. `compile/cqlddl`
+writes the CQL tables and records the mirror's DDL in a `_storm_schema`
+table. The relation and soft-delete fixtures pass against Cassandra 5.0 and
+ScyllaDB 2025.1, held there by a new CI job (`scripts/check/cassandra.sh`,
+module `internal/cassandracheck`).
+
+- **Works, because SQLite does it:** joins, aggregates, windows, recursion,
+  unions, upserts, `RETURNING`, unique and foreign keys, `CHECK`, `ON DELETE`
+  and transactions (`Rollback` discards; `Commit` writes one batch).
+- **Costs:** a statement reads whole tables, so large tables are slow; a
+  change of more than 100 rows is several batches and not atomic; nothing is
+  locked in Cassandra, so concurrent writers to one row resolve last writer
+  wins.
+
 ### Added: ClickHouse as a target
 
 `storm generate -dialect clickhouse`, `storm ddl -dialect clickhouse` and
@@ -138,9 +160,9 @@ exec paths allocate nothing in steady state. Earlier in the series (v0.2.0 to
 v0.2.2): a cancel request stays with the statement it was sent for, a
 malformed array is an error instead of a panic, a `driver.Valuer` parameter
 is called, and the password file is read per host. The MySQL, SQL Server,
-MongoDB, Cassandra/ScyllaDB and Oracle drivers, and the CDC sources, in those
-releases are not used by storm; the ClickHouse driver is the one storm's
-ClickHouse target is tested against.
+MongoDB and Oracle drivers, and the CDC sources, in those releases are not
+used by storm; the ClickHouse and Cassandra drivers are what storm's new
+targets run on.
 
 ## v2.2.0 — 2026-12-02
 

@@ -11,9 +11,8 @@
 // THE DRIVER IS YOURS, as it is for SQLite and Oracle. storm's module imports
 // no ClickHouse driver; a program blank-imports one and hands storm the
 // *sql.DB. storm is tested against caduceus's, registered as
-// "caduceus-clickhouse":
-//
-//	import _ "github.com/gsoultan/caduceus/clickhouse/stdlib"
+// "caduceus-clickhouse" by its clickhouse/stdlib package, which a program
+// blank-imports:
 //
 //	db, err := sql.Open("caduceus-clickhouse", chdrv.DSN("clickhouse://default@db:9000/app"))
 //	pool := chdrv.NewPool(db)
