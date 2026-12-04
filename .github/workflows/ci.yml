@@ -450,6 +450,34 @@ jobs:
         if: ${{ !cancelled() }}
         run: ./scripts/check/cockroach.sh
 
+  # ClickHouse. An analytical engine, so much of what storm promises is
+  # emulated by runtime/chdrv — UPDATE and DELETE row counts, primary, unique
+  # and foreign keys, ON DELETE — and this job is where the emulation meets a
+  # real server: the key test, and the relation fixture every target runs.
+  clickhouse:
+    runs-on: ubuntu-latest
+    env:
+      STORM_CH_DSN: clickhouse://default@127.0.0.1:9000/default
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.4'
+          cache: true
+
+      - name: start clickhouse
+        run: |
+          docker run -d --name ch -p 9000:9000 -p 8123:8123 \
+            -e CLICKHOUSE_SKIP_USER_SETUP=1 clickhouse/clickhouse-server:26.8
+          for i in $(seq 1 60); do
+            docker exec ch clickhouse-client -q 'SELECT 1' >/dev/null 2>&1 && break
+            sleep 1
+          done
+
+      - name: the clickhouse target
+        if: ${{ !cancelled() }}
+        run: ./scripts/check/clickhouse.sh
+
   sqlserver:
     runs-on: ubuntu-latest
     services:

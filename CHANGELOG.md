@@ -62,6 +62,39 @@ Each fix ships a test that fails before it and passes after.
   return `runtime.ErrShape` naming it, as the byte families already did.
   Regenerate SQLite and Oracle packages to pick this up.
 
+### Added: ClickHouse as a target
+
+`storm generate -dialect clickhouse`, `storm ddl -dialect clickhouse` and
+`storm portable clickhouse`. A generated package runs over `runtime/chdrv`,
+a `database/sql` adapter; the driver is the adopter's, and storm is tested
+against caduceus's (`caduceus-clickhouse`). The SQL is `compile/clickhouse`'s
+and the DDL `compile/chddl`'s: MergeTree tables with lightweight UPDATE and
+DELETE enabled. The relation fixture passes against ClickHouse 26.8, and a
+new CI job (`scripts/check/clickhouse.sh`) holds it there.
+
+ClickHouse lacks much of what storm's API promises, so `runtime/chdrv`
+emulates it, and docs/DIALECTS.md says where each emulation stops:
+
+- **Row counts:** an UPDATE or DELETE is preceded by a count of the rows its
+  WHERE selects, which ClickHouse does not report.
+- **Keys:** `compile/chddl` records every primary key, unique and foreign key
+  in a `_storm_keys` table, and `chdrv` refuses an `INSERT … VALUES` that
+  breaks one with `runtime.ErrUniqueViolation` or
+  `runtime.ErrForeignKeyViolation`. A parent DELETE performs `ON DELETE`
+  (`CASCADE`, `SET NULL`, `RESTRICT`, `NO ACTION`). Best effort: with no
+  transactions, two writers racing on one key can both succeed.
+- **Transactions:** `StartTx` is a unit of work on one connection; rolling one
+  back after a write returns `chdrv.ErrNoRollback`.
+- **PostgreSQL's answers:** session settings (`chdrv.DSN`) for NULL-producing
+  joins and empty aggregates; Decimal arithmetic at the column's scale;
+  `NULLS FIRST` for descending order; UTF-8 case folding; NULL-passing
+  CHECKs; `lag`/`lead`/`first_value` that return NULL at a partition's edge.
+- **Not generated:** row locks (`ForUpdate`, `ForShare`, `Take`,
+  `LockTables`), upsert, `RETURNING`, `DISTINCT ON` and `LATERAL`.
+- **Refused at generate time:** array columns, serial and identity keys,
+  tables with no primary key, exclusion constraints, partitioning,
+  `ON DELETE SET DEFAULT`, and the PostgreSQL-only types.
+
 ### Added: CockroachDB as a target
 
 `storm generate -dialect cockroach`, `storm ddl -dialect cockroach` and
@@ -105,8 +138,9 @@ exec paths allocate nothing in steady state. Earlier in the series (v0.2.0 to
 v0.2.2): a cancel request stays with the statement it was sent for, a
 malformed array is an error instead of a panic, a `driver.Valuer` parameter
 is called, and the password file is read per host. The MySQL, SQL Server,
-ClickHouse, MongoDB, Cassandra/ScyllaDB and Oracle drivers, and the CDC
-sources, in those releases are not used by storm.
+MongoDB, Cassandra/ScyllaDB and Oracle drivers, and the CDC sources, in those
+releases are not used by storm; the ClickHouse driver is the one storm's
+ClickHouse target is tested against.
 
 ## v2.2.0 — 2026-12-02
 

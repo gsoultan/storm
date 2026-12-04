@@ -9,6 +9,7 @@
 package codegen
 
 import (
+	"github.com/gsoultan/storm/v2/compile/clickhouse"
 	"github.com/gsoultan/storm/v2/compile/cockroach"
 	"github.com/gsoultan/storm/v2/compile/mariadb"
 	"github.com/gsoultan/storm/v2/compile/mssql"
@@ -300,6 +301,8 @@ func loweringFor(d Dialect) lowering {
 		return sqliteLowering()
 	case DialectCockroach:
 		return cockroachLowering()
+	case DialectClickHouse:
+		return clickhouseLowering()
 	}
 	return postgresLowering()
 }
@@ -1142,6 +1145,136 @@ func sqliteLowering() lowering {
 			ExcludedAssign: sqlite.ExcludedAssign,
 			ExcludedAdd:    sqlite.ExcludedAdd,
 		},
+	}
+}
+
+// clickhouseLowering is the ClickHouse side of the seam. compile/clickhouse
+// says what differs and why; what is nil here is what ClickHouse has no
+// faithful form for, and is therefore not generated: row locks, LOCK TABLE,
+// the queue claim, DISTINCT ON, the round-robin read, data-modifying WITH,
+// RETURNING and the upsert.
+func clickhouseLowering() lowering {
+	live := func(l string) clickhouse.Live { return clickhouse.Live(l) }
+	return lowering{
+		name:  "clickhouse",
+		Ident: clickhouse.Ident,
+		Frag: func(op, ident string, _ *schema.Column) (string, string, bool) {
+			return clickhouse.Frag(op, ident)
+		},
+		SelectPrefix:      clickhouse.SelectPrefix,
+		CountPrefix:       clickhouse.CountPrefix,
+		ExistsPrefix:      clickhouse.ExistsPrefix,
+		ExistsSuffix:      clickhouse.ExistsSuffix,
+		LimitOffsetSuffix: clickhouse.LimitOffsetSuffix,
+		DefaultOrderBy:    clickhouse.DefaultOrderBy,
+		OrderTerm:         clickhouse.OrderTerm,
+		OrderLead:         clickhouse.OrderLead,
+		OrderSep:          clickhouse.OrderSep,
+		NDirections:       clickhouse.NDirections,
+		TupleOpen:         clickhouse.TupleOpen,
+		TupleSep:          clickhouse.TupleSep,
+		TupleClose:        clickhouse.TupleClose,
+		RowCmpOp:          clickhouse.RowCmpOp,
+
+		NumLockModes: clickhouse.NumLockModes,
+		LockSuffix:   clickhouse.LockSuffix,
+		LockName:     pgsqlLockName,
+		LockDoc:      pgsqlLockDoc,
+		LockNotes:    clickhouse.LockNotes,
+		LockOmitted:  clickhouse.LockOmitted,
+
+		LockRefusedCounted: pgsql.LockRefusedCounted,
+		LockRefusedProbed:  pgsql.LockRefusedProbed,
+		LockRefusedGrouped: pgsql.LockRefusedGrouped,
+		LockRefusedJoined:  pgsql.LockRefusedJoined,
+
+		JoinSelect: func(t string, j *schema.Join, aggFor func(schema.CTE) (string, string),
+			lv func(table, alias string) string) (string, error) {
+			return clickhouse.JoinSelect(t, j, aggFor,
+				func(tb, al string) clickhouse.Live { return live(lv(tb, al)) })
+		},
+		JoinPieces: func(t string, j *schema.Join, aggFor func(schema.CTE) (string, string),
+			lv func(table, alias string) string) ([][2]string, string, string, error) {
+			return clickhouse.JoinPieces(t, j, aggFor,
+				func(tb, al string) clickhouse.Live { return live(lv(tb, al)) })
+		},
+		JoinSuffix: clickhouse.JoinSuffix,
+		JoinDeclaredWhere: func(j *schema.Join, driving string) (string, error) {
+			return clickhouse.JoinDeclaredWhere(j, live(driving))
+		},
+		UnionSelect: func(u *schema.Union, lv func(string) string) (string, error) {
+			return clickhouse.UnionSelect(u, func(t string) clickhouse.Live { return live(lv(t)) })
+		},
+		UnionSuffix:     func(u *schema.Union) (string, error) { return clickhouse.UnionSuffix(u), nil },
+		AggregateSelect: clickhouse.AggregateSelect,
+		AggregateSuffix: clickhouse.AggregateSuffix,
+		AggregateWhere:  clickhouse.AggregateWhere,
+
+		KeyType: clickhouse.ColumnType,
+		// The visited path is an Array, with no width.
+		RecursiveMaxDepth: func(string) int64 { return 0 },
+		// No RETURNING, so a server-made key could not be learned: storm
+		// makes it, a version 7 as the model's default asks.
+		KeysAreClientSide: true,
+		Recursive: func(t string, cols []string, key, parent, _ string, dir int, l string) string {
+			return clickhouse.Recursive(t, cols, key, parent, dir, live(l))
+		},
+		// No LATERAL: the per-parent cap is a window whichever strategy the
+		// caller picks.
+		TopNWindow: func(t string, cols []string, key, _, l string) string {
+			return clickhouse.TopNWindow(t, cols, key, live(l))
+		},
+		TopNLateral: func(t string, cols []string, key, _, l string) string {
+			return clickhouse.TopNWindow(t, cols, key, live(l))
+		},
+		ExistsFrag: func(ct, fk, pt, pk, l string) string {
+			return clickhouse.ExistsFrag(ct, fk, pt, pk, live(l))
+		},
+		NotExistsFrag: func(ct, fk, pt, pk, l string) string {
+			return clickhouse.NotExistsFrag(ct, fk, pt, pk, live(l))
+		},
+		ExistsOpen: func(ct, fk, pt, pk, l string) string {
+			return clickhouse.ExistsOpen(ct, fk, pt, pk, live(l))
+		},
+		NotExistsOpen: func(ct, fk, pt, pk, l string) string {
+			return clickhouse.NotExistsOpen(ct, fk, pt, pk, live(l))
+		},
+		ExistsOnOpen: func(ct string, cc []string, pt string, pc []string, l string) string {
+			return clickhouse.ExistsOnOpen(ct, cc, pt, pc, live(l))
+		},
+		NotExistsOnOpen: func(ct string, cc []string, pt string, pc []string, l string) string {
+			return clickhouse.NotExistsOnOpen(ct, cc, pt, pc, live(l))
+		},
+
+		SoftDeleteWhere: clickhouse.SoftDeleteWhere,
+		SoftDeleteSet:   clickhouse.SoftDeleteSet,
+		RestoreSet:      clickhouse.RestoreSet,
+		LiveFor:         func(alias, col string) string { return string(clickhouse.LiveFor(alias, col)) },
+
+		InsertStmt:      clickhouse.InsertStmt,
+		InsertPrefix:    clickhouse.InsertPrefix,
+		InsertParts:     func([]string) (string, string, string, string) { return clickhouse.InsertParts() },
+		ReturningClause: clickhouse.ReturningClause,
+		UpdatePrefix:    clickhouse.UpdatePrefix,
+		DeletePrefix:    clickhouse.DeletePrefix,
+		SetFrag:         clickhouse.SetFrag,
+		BumpFrag:        clickhouse.BumpFrag,
+		AddFrag:         clickhouse.AddFrag,
+		IncWhenFrag:     clickhouse.IncWhenFrag,
+		TrimOpen:        func(t *schema.Table) string { return clickhouse.TrimOpen(t.Name, t.PrimaryKey) },
+		TrimClose:       clickhouse.TrimClose,
+		InsertSelectMid: clickhouse.InsertSelectMid,
+		KeyFrom:         clickhouse.KeyFrom,
+		NowFrag:         clickhouse.NowFrag,
+		SetLead:         clickhouse.SetLead,
+		SetSep:          clickhouse.SetSep,
+		WhereLead:       clickhouse.WhereLead,
+		WhereSep:        clickhouse.WhereSep,
+		Placeholder:     clickhouse.Placeholder,
+		PlaceholderExpr: "runtime.ClickHousePlaceholder",
+
+		upsertSkipped: "ClickHouse has no conflict clause, and enforces no key to conflict on",
+		noReturning:   true,
 	}
 }
 

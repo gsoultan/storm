@@ -90,6 +90,9 @@ const (
 	// skip-locked queue claim, which CockroachDB applies after a read's limit
 	// rather than beneath it.
 	DialectCockroach
+	// DialectClickHouse targets ClickHouse 26.8 and later, through
+	// database/sql and caduceus's driver; see compile/clickhouse.
+	DialectClickHouse
 )
 
 func (d Dialect) String() string {
@@ -108,6 +111,8 @@ func (d Dialect) String() string {
 		return "sqlite"
 	case DialectCockroach:
 		return "cockroach"
+	case DialectClickHouse:
+		return "clickhouse"
 	}
 	return "postgres"
 }
@@ -227,6 +232,11 @@ func (d decoders) batchRows() (param, convert string) {
 }
 
 func decodersFor(d Dialect, runtimeImport string) decoders {
+	// ClickHouse is read through database/sql as SQLite and Oracle are, and
+	// runtime/chdrv hands every value over in the shapes valdec takes.
+	if d == DialectClickHouse {
+		return decodersFor(DialectOracle, runtimeImport)
+	}
 	if d == DialectSQLite {
 		// Oracle's family, because it is the same row shape: a database/sql
 		// driver has decoded every value before storm sees it. Two renames,

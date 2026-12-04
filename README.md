@@ -137,6 +137,18 @@ refused by name. The migration commands are PostgreSQL's only.
 [docs/DIALECTS.md](docs/DIALECTS.md#what-differs-on-cockroachdb-and-why) lists
 what differs.
 
+**ClickHouse is a runtime target, with what it lacks emulated.**
+`storm generate -dialect clickhouse` emits the table API over
+`runtime/chdrv`, a `database/sql` adapter for the driver you import (storm is
+tested against caduceus's). ClickHouse reports no UPDATE or DELETE count and
+enforces no primary, unique or foreign key, so `chdrv` counts the rows a
+write selects and checks every key `storm ddl -dialect clickhouse` records,
+performing `ON DELETE` itself. There are no transactions or row locks: a
+`StartTx` is a unit of work that says so on rollback, and the locking reads
+and upserts are not generated.
+[docs/DIALECTS.md](docs/DIALECTS.md#what-differs-on-clickhouse-and-why) lists
+what differs, and where each emulation stops.
+
 **MongoDB is a back end, not a dialect**
 ([ADR-0004](docs/adr/0004-mongodb-as-backend.md)), and unreleased.
 `storm generate -dialect mongo` emits the same table API — the statements are
