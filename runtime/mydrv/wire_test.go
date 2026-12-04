@@ -227,8 +227,15 @@ func TestTheIdleProbeTellsAQuietPeerFromAGoneOne(t *testing.T) {
 	talk, ts := net.Pipe()
 	defer talk.Close()
 	defer ts.Close()
+	//
+	// A pipe has no buffer, so the packet arrives only once the writer has
+	// been scheduled. The probe's one-millisecond wait is shorter than that
+	// can take on a loaded runner, and a probe that gave up first saw a quiet
+	// peer. The wait is lengthened for this case alone: the probe still returns
+	// as soon as the packet lands, and only a quiet peer pays the whole wait.
 	go ts.Write([]byte{9, 0, 0, 0, 0xff, 0xbf, 0x0f, '#', 'H', 'Y', '0', '0', '0'})
-	time.Sleep(10 * time.Millisecond)
+	defer func(old time.Duration) { idleProbeWait = old }(idleProbeWait)
+	idleProbeWait = 10 * time.Second
 	if (&Conn{c: newConn(talk)}).alive() {
 		t.Fatal("a connection with an unsolicited packet waiting was reported alive")
 	}
