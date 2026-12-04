@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"unicode/utf8"
 
 	"github.com/gsoultan/storm/v2/runtime"
 )
@@ -148,15 +149,41 @@ func wantNull(notNull bool, column, typ string) error {
 }
 
 func shapeErr(column, typ string, v any) error {
-	arrived := "NULL"
-	if v != nil {
-		s := fmt.Sprintf("%T %v", v, v)
-		if len(s) > 40 {
-			s = s[:40] + "…"
-		}
-		arrived = s
-	}
 	return fmt.Errorf("%w: column %s arrived as %s where the model declares %s — "+
 		"the database has drifted from the model; run 'storm verify'",
-		runtime.ErrShape, column, arrived, typ)
+		runtime.ErrShape, column, describe(v), typ)
+}
+
+// describe names a value for an error message, briefly: text is cut short
+// rather than copied whole into a log line.
+func describe(v any) string {
+	switch x := v.(type) {
+	case nil:
+		return "NULL"
+	case int64:
+		return "the integer " + strconv.FormatInt(x, 10)
+	case float64:
+		return "the number " + strconv.FormatFloat(x, 'g', -1, 64)
+	case float32:
+		return "the number " + strconv.FormatFloat(float64(x), 'g', -1, 32)
+	case bool:
+		return "the boolean " + strconv.FormatBool(x)
+	case string:
+		return "the text " + strconv.Quote(clip(x))
+	case []byte:
+		return strconv.Itoa(len(x)) + " byte(s)"
+	}
+	return "a value of an unexpected type"
+}
+
+// clip shortens s to at most 40 bytes without splitting a character.
+func clip(s string) string {
+	if len(s) <= 40 {
+		return s
+	}
+	i := 40
+	for i > 0 && !utf8.RuneStart(s[i]) {
+		i--
+	}
+	return s[:i] + "…"
 }
