@@ -62,18 +62,21 @@ Each fix ships a test that fails before it and passes after.
   return `runtime.ErrShape` naming it, as the byte families already did.
   Regenerate SQLite and Oracle packages to pick this up.
 
-### Changed: caduceus v0.2.2
+### Changed: caduceus v0.2.4
 
-storm's Postgres driver moves from caduceus v0.2.0 to v0.2.2 (the root module,
+storm's Postgres driver moves from caduceus v0.2.2 to v0.2.4 (the root module,
 `bench`, `examples/orders` and the two internal check modules). No storm code
-changed. What reaches storm: a cancel request stays with the statement it was
-sent for; a server's login message can no longer make the client allocate a
-gigabyte; a malformed array is an error instead of a panic; a
-`database/sql` `driver.Valuer` passed as a parameter is now called; built-in
-types are read and printed exactly as PostgreSQL has them, including times at
-the edges of PostgreSQL's range; a NUL byte in a startup parameter is refused;
-and the password file is read per host. The MySQL, SQL Server and ClickHouse
-drivers in those releases are not used by storm.
+changed. What reaches storm through `runtime/caduceusdrv`: `Commit` on a
+transaction whose context has ended rolls it back instead of leaving it open;
+pools survive a panicking callback, a silent server and a dead idle
+connection; a protocol violation names what the server sent; `BeginFunc`
+rolls back when its context is cancelled; and the batch, pipeline, copy and
+exec paths allocate nothing in steady state. Earlier in the series (v0.2.0 to
+v0.2.2): a cancel request stays with the statement it was sent for, a
+malformed array is an error instead of a panic, a `driver.Valuer` parameter
+is called, and the password file is read per host. The MySQL, SQL Server,
+ClickHouse, MongoDB, Cassandra/ScyllaDB and Oracle drivers, and the CDC
+sources, in those releases are not used by storm.
 
 ## v2.2.0 — 2026-12-02
 
