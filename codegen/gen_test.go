@@ -136,3 +136,38 @@ func TestWideTableIsRefusedAtTheComposerHalf(t *testing.T) {
 			runtime.MaxCols, runtime.ChildColBase)
 	}
 }
+
+// keywordKey is a table whose composite primary key has a column named for a
+// Go keyword. The key's columns become MutateKey's parameters, and `type`
+// lowered verbatim declared `type string`, which does not parse.
+type keywordKey struct {
+	TenantID [16]byte
+	Type     string
+	Count    int64
+}
+
+func (m *keywordKey) Schema(t *storm.Table) {
+	t.Name("keyword_keys")
+	t.PrimaryKey(&m.TenantID, &m.Type)
+}
+
+func TestGenerate_KeywordColumnInPrimaryKey(t *testing.T) {
+	s, err := storm.Build(&keywordKey{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := codegen.File(s, codegen.Options{
+		Package: "genkeywordkeys",
+		Import:  "github.com/gsoultan/storm/v2",
+		Table:   "keyword_keys",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parser.ParseFile(token.NewFileSet(), "keyword_keys.go", src, parser.AllErrors); err != nil {
+		t.Fatalf("generated code does not parse: %v", err)
+	}
+	if !strings.Contains(string(src), "func MutateKey(tenantID [16]byte, type_ string) Mut") {
+		t.Error("MutateKey should name the keyword column's parameter type_")
+	}
+}
