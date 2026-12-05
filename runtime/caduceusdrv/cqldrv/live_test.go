@@ -64,6 +64,10 @@ func liveSchema() *schema.Schema {
 				{Name: "ck_a_items_qty", Expr: "qty BETWEEN 0 AND 100"},
 				{Name: "ck_a_items_label", Expr: "char_length(label) > 0"},
 			}},
+		{Name: "a_nodes", PrimaryKey: []string{"id"}, Columns: []*schema.Column{
+			{Name: "id", Type: schema.Type{Name: schema.TypeInt8}, NotNull: true},
+			{Name: "parent", Type: schema.Type{Name: schema.TypeInt8}},
+			{Name: "gone", Type: schema.Type{Name: schema.TypeTimestamptz}}}},
 	}}
 }
 
@@ -607,5 +611,58 @@ func TestUnionsAgainstCassandra(t *testing.T) {
 		if _, err := p.Query(ctx, bad, nil); err == nil {
 			t.Errorf("ran %s", bad)
 		}
+	}
+}
+
+func TestTraversalsAgainstCassandra(t *testing.T) {
+	p, _ := livePool(t)
+	ctx := context.Background()
+	// 1 ← 2 ← 3 ← 4, 2 ← 5 (deleted) ← 6, and the cycle 7 ← 8 ← 7.
+	for _, r := range [][3]any{{1, nil, nil}, {2, 1, nil}, {3, 2, nil}, {4, 3, nil}, {5, 2, "2026-01-01T00:00:00.000000000Z"},
+		{6, 5, nil}, {7, 8, nil}, {8, 7, nil}} {
+		exec(t, p, `INSERT INTO "a_nodes" ("id", "parent", "gone") VALUES (?1, ?2, ?3)`, int64(r[0].(int)), r[1], r[2])
+	}
+	ids := func(rows [][]any) map[int64]int {
+		m := map[int64]int{}
+		for _, r := range rows {
+			m[r[0].(int64)]++
+		}
+		return m
+	}
+	down := `SELECT "id", "parent" FROM "a_nodes" WHERE "id" IN ?1 AND "gone" IS NULL DESCEND "parent" DEPTH ?2`
+	if got := ids(all(t, p, down, []int64{1}, int64(10))); len(got) != 4 || got[5] != 0 || got[6] != 0 {
+		t.Errorf("descendants, the deleted subtree out: %v", got)
+	}
+	if got := ids(all(t, p, down, []int64{1}, int64(2))); len(got) != 2 || got[2] != 1 {
+		t.Errorf("descendants to depth 2: %v", got)
+	}
+	if got := ids(all(t, p, down, []int64{7}, int64(50))); len(got) != 2 || got[7] != 1 || got[8] != 1 {
+		t.Errorf("a cycle: %v", got)
+	}
+	up := `SELECT "id" FROM "a_nodes" WHERE "id" IN ?1 AND "gone" IS NULL ASCEND "parent" DEPTH ?2`
+	// Two roots on one chain: each path is its own, as with PostgreSQL's.
+	if got := ids(all(t, p, up, []int64{4, 3}, int64(10))); got[1] != 2 || got[4] != 1 || got[3] != 2 {
+		t.Errorf("ancestors: %v", got)
+	}
+	if got := all(t, p, down, []int64{5}, int64(3)); len(got) != 0 {
+		t.Errorf("a deleted root: %v", got)
+	}
+	for _, bad := range []string{
+		`SELECT "id" FROM "a_nodes" WHERE "id" = ?1 DESCEND "parent" DEPTH ?2`,
+		`SELECT "id" FROM "a_nodes" WHERE "id" IN ?1 DESCEND "nope" DEPTH ?2`,
+		`SELECT "id" FROM "a_nodes" WHERE "id" IN ?1 DESCEND "parent" ?2`,
+		`SELECT "id" FROM "a_nodes" WHERE "id" IN ?1 DESCEND DEPTH ?2`,
+	} {
+		if _, err := p.Query(ctx, bad, []any{int64(1), int64(2)}); err == nil {
+			t.Errorf("ran %s", bad)
+		}
+	}
+	for _, depth := range []any{int64(0), "x"} {
+		if _, err := p.Query(ctx, down, []any{[]int64{1}, depth}); err == nil {
+			t.Errorf("a depth of %v", depth)
+		}
+	}
+	if _, err := p.Query(ctx, `SELECT "id" FROM "a_nodes" WHERE "id" IN ?1 DESCEND "parent" DEPTH ?3`, []any{[]int64{1}}); err == nil {
+		t.Error("an unbound depth")
 	}
 }

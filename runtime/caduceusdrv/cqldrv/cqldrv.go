@@ -197,6 +197,14 @@ func (p *Pool) bind(ctx context.Context, st *stmt, t *table) error {
 			return errors.New("cqldrv: " + t.name + " has no column " + st.per)
 		}
 	}
+	if st.rdir != 0 {
+		if _, ok := t.index[st.rparent]; !ok {
+			return errors.New("cqldrv: " + t.name + " has no column " + st.rparent)
+		}
+		if root(st) == nil {
+			return errors.New("cqldrv: a traversal reads its roots by key IN a list")
+		}
+	}
 	for _, c := range st.cols {
 		if _, ok := t.index[c]; !ok {
 			return errors.New("cqldrv: " + t.name + " has no column " + c)

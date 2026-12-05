@@ -530,6 +530,16 @@ func (a *cqAuthor) Joins(j *storm.Joins) {
 		Take(&p.Title, "Title")
 }
 
+// cqNode refers to itself, so its package has the recursive reads.
+type cqNode struct {
+	storm.Model
+	Name     string
+	Parent   *cqNode
+	Children []cqNode
+}
+
+func (n *cqNode) Schema(t *storm.Table) { t.Col(&n.Parent).OnDelete(storm.Cascade) }
+
 // cqNames merges authors and live posts, one branch filtered by a parameter.
 var cqNames = storm.Union("CqNames", func(u *storm.UnionSpec) {
 	var a cqAuthor
@@ -556,11 +566,11 @@ func TestGeneratedRelationsRunAgainstCassandra(t *testing.T) {
 	if os.Getenv(cqlDSNVar) == "" {
 		t.Skip(cqlDSNVar + " unset")
 	}
-	s, err := storm.Build(&cqAuthor{}, &cqPost{}, &cqTag{}, cqNames)
+	s, err := storm.Build(&cqAuthor{}, &cqPost{}, &cqTag{}, &cqNode{}, cqNames)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cqlGenerate(t, s, "cqlrel", "cqauthor cqpost cqtag cqauthorcqtag", cqlRelSrc, []string{
+	cqlGenerate(t, s, "cqlrel", "cqauthor cqpost cqtag cqauthorcqtag cqnode", cqlRelSrc, []string{
 		"TestPlansLoadChildren",
 		"TestChildTopKeepsNPerParent",
 		"TestManyToManyLoadsThroughTheLinkTable",
@@ -569,6 +579,7 @@ func TestGeneratedRelationsRunAgainstCassandra(t *testing.T) {
 		"TestDeclaredJoins",
 		"TestAggregations",
 		"TestUnionMergesTheBranches",
+		"TestRecursiveDescendsAndAscends",
 	})
 }
 
@@ -811,6 +822,48 @@ func TestUnionMergesTheBranches(t *testing.T) {
 	}
 	if two, err := PKG.CqNames(ctx, ex, 4, 2); err != nil || len(two) != 2 {
 		t.Fatalf("the cap: %+v %v", two, err)
+	}
+}
+
+func TestRecursiveDescendsAndAscends(t *testing.T) {
+	//   root
+	//   |- child - grandchild
+	//   \- sibling
+	node := func(name string, parent *cqnode.Row) cqnode.Row {
+		n := cqnode.Create()
+		n.SetName(name)
+		if parent != nil {
+			n.SetParentID(parent.ID)
+		}
+		r, err := n.Insert(ctx, ex)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	root := node("root", nil)
+	child := node("child", &root)
+	node("sibling", &root)
+	grand := node("grandchild", &child)
+	names := func(rs []cqnode.Row) map[string]bool {
+		m := map[string]bool{}
+		for _, r := range rs {
+			m[r.Name] = true
+		}
+		return m
+	}
+	for depth, want := range map[int64]int{1: 1, 2: 3, 10: 4} {
+		got, err := cqnode.Descend(ctx, ex, [][16]byte{root.ID}, depth)
+		if err != nil || len(got) != want {
+			t.Fatalf("descend to %d: %+v %v", depth, got, err)
+		}
+	}
+	up, err := cqnode.Ascend(ctx, ex, [][16]byte{grand.ID}, 10)
+	if n := names(up); err != nil || len(up) != 3 || !n["root"] || !n["child"] || n["sibling"] {
+		t.Fatalf("ascend: %+v %v", up, err)
+	}
+	if _, err := cqnode.Descend(ctx, ex, [][16]byte{root.ID}, 0); err == nil {
+		t.Error("an unbounded traversal ran")
 	}
 }
 `

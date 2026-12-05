@@ -224,6 +224,7 @@ database is involved.
 | `Has…`/`HasNo…`, probes | **an EXISTS the driver answers** | The related table is read once per statement, filtered by what the EXISTS says about it alone, and grouped by the key it is correlated on; each row is then a lookup. The read costs a scan of the related table |
 | Aggregations | **grouped in the driver** | The rows are read as any other read (a join's tables included), then grouped, with `count`, `sum`, `avg`, `min` and `max`, `DISTINCT`, `FILTER`, `HAVING`, ordering by any output and paging over the groups. `date_trunc` (in UTC), `nullif` and the other evaluated functions may group. A numeric result is a double rounded to its declared scale, as on SQLite. Grouping sets, `FirstOf` and window functions are refused by name until a later stage |
 | Unions | **merged in the driver** | Each branch is read as any other read, with its own declared WHERE and its table's live rows; the rows are appended in branch order (`UNION` keeps the first of equal rows), then ordered by the outputs and capped |
+| Recursive reads (`Descend`, `Ascend`) | **one read per level** | The roots are read by key, then each level is the rows whose parent is one of the level's keys (or, upward, the rows the level points at), with the live rows only at every level. A row already on the path that reached it is not followed again, as PostgreSQL's path array guards a cycle, so a cycle ends and two roots on one chain each get their own path. The depth bound is required |
 | Versioned update | **yes** | A stale version is `runtime.ErrStaleWrite` |
 | Transactions | **a unit of work** | `StartTx` runs its writes as they come; `Rollback` after a write returns `cqldrv.ErrNoRollback` |
 | `RETURNING`, upsert, row locks | **not generated** | A lightweight transaction applies or does not; it names no conflict target and returns nothing |
@@ -233,7 +234,7 @@ database is involved.
 
 `storm portable cassandra` and `storm generate -dialect cassandra` refuse each
 of these by name, until the stage that adds it: grouping sets, `FirstOf`,
-window functions, a declared join over an aggregation, a self-reference (its recursive read), projections,
+window functions, a declared join over an aggregation, projections,
 arcs and polymorphic references, a `CHECK` or generated column whose expression the
 driver cannot evaluate, a unique key
 over an expression or with a WHERE of its own, `ON UPDATE` actions,

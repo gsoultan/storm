@@ -159,8 +159,7 @@ are held by the driver from the rules `storm ddl -dialect cassandra` records,
 and so are `CHECK` constraints and generated columns. Relations, fetch plans
 and the EXISTS predicates run in the driver over the tables they name, and
 so do declared joins, hash-joined by key, aggregations, grouped in the driver,
-and unions. Recursive reads are refused by name for now; they are being
-added next.
+unions, and a self-reference's recursive reads, one read per level.
 [docs/DIALECTS.md](docs/DIALECTS.md#cassandra-and-scylladb-run-native-cql)
 says what works and what each read costs.
 

@@ -306,3 +306,13 @@ func TestUnions(t *testing.T) {
 		t.Error("a window in a union")
 	}
 }
+
+func TestRecursive(t *testing.T) {
+	down := cql.Recursive("nodes", []string{"id", "parent_id"}, "id", "parent_id", "uuid", 0, `"gone" IS NULL`)
+	if down != `SELECT "id", "parent_id" FROM "nodes" WHERE "id" IN ?1 AND "gone" IS NULL DESCEND "parent_id" DEPTH ?2` {
+		t.Error(down)
+	}
+	if up := cql.Recursive("nodes", []string{"id"}, "id", "parent_id", "uuid", cql.Ascend, ""); up != `SELECT "id" FROM "nodes" WHERE "id" IN ?1 ASCEND "parent_id" DEPTH ?2` {
+		t.Error(up)
+	}
+}

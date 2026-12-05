@@ -120,11 +120,11 @@ func TestRefusals(t *testing.T) {
 	if err == nil {
 		t.Fatal("accepted")
 	}
-	if strings.Contains(err.Error(), "ck_ok") || strings.Contains(err.Error(), "arc") || strings.Contains(err.Error(), "join ok") || strings.Contains(err.Error(), "Fine") || strings.Contains(err.Error(), "union u:") {
+	if strings.Contains(err.Error(), "ck_ok") || strings.Contains(err.Error(), "arc") || strings.Contains(err.Error(), "join ok") || strings.Contains(err.Error(), "Fine") || strings.Contains(err.Error(), "union u:") || strings.Contains(err.Error(), "Parent") {
 		t.Errorf("an evaluable check, or an arc's, was refused:\n%v", err)
 	}
 	for _, want := range []string{
-		"union bad: compile/cql: not run on Cassandra yet: the aggregate sum", "aggregate Sets: compile/cql: not run on Cassandra yet: grouping sets", "aggregate BadHaving: compile/cql: not run on Cassandra yet: the window function rank", "aggregate BadWhere: compile/cql: not run on Cassandra yet: a predicate", "m.go:3: t: join j: compile/cql: a join over a declared aggregation", "join j2: compile/cql: not run on Cassandra yet: the aggregate sum", "join j3: compile/cql: not run on Cassandra yet: the window function rank", "join j4: compile/cql: not run on Cassandra yet: a JSON field", "Takes", "the self-reference Parent", "Lockable", "t.g's generated expression: a cast",
+		"union bad: compile/cql: not run on Cassandra yet: the aggregate sum", "aggregate Sets: compile/cql: not run on Cassandra yet: grouping sets", "aggregate BadHaving: compile/cql: not run on Cassandra yet: the window function rank", "aggregate BadWhere: compile/cql: not run on Cassandra yet: a predicate", "m.go:3: t: join j: compile/cql: a join over a declared aggregation", "join j2: compile/cql: not run on Cassandra yet: the aggregate sum", "join j3: compile/cql: not run on Cassandra yet: the window function rank", "join j4: compile/cql: not run on Cassandra yet: a JSON field", "Takes", "Lockable", "t.g's generated expression: a cast",
 		"check ck_fn: the function random", "check ck_col: no column nope", "check ck_op: the operator ~",
 		"check ck_q: no column nope", "check ck_open: an unterminated quote",
 		"default random()", "unique key uq over an expression", "unique index ix_w with a WHERE",

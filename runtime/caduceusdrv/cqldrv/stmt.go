@@ -48,6 +48,11 @@ type stmt struct {
 	// is UNION rather than UNION ALL. The union's ORDER BY names outputs.
 	branches []*stmt
 	distinct bool
+	// rdir is a traversal's direction, 0 for none, 1 down to the children, 2
+	// up to the parents; rparent its parent column, rdepth its level bound.
+	rdir    int
+	rparent string
+	rdepth  *node
 	// rows are an INSERT's VALUES; sets an UPDATE's assigned values, one per
 	// column of cols.
 	rows [][]*node
@@ -76,6 +81,7 @@ const (
 func (st *stmt) clone() *stmt {
 	c := *st
 	c.where, c.limit, c.offset = cloneNode(st.where), cloneNode(st.limit), cloneNode(st.offset)
+	c.rdepth = cloneNode(st.rdepth)
 	c.order = cloneNodes(st.order)
 	c.outs, c.jon = cloneNodes(st.outs), cloneNodes(st.jon)
 	c.sets = cloneNodes(st.sets)
@@ -95,7 +101,7 @@ func (st *stmt) clone() *stmt {
 
 // nodes are every expression of st.
 func (st *stmt) nodes() []*node {
-	out := []*node{st.where, st.limit, st.offset}
+	out := []*node{st.where, st.limit, st.offset, st.rdepth}
 	out = append(out, st.order...)
 	out = append(out, st.outs...)
 	out = append(out, st.jon...)

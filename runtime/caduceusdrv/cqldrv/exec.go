@@ -288,6 +288,8 @@ func (p *Pool) read(ctx context.Context, st *stmt, t *table, args []any, now str
 	switch {
 	case len(st.branches) > 0:
 		found, err = p.union(ctx, st, args, now)
+	case st.rdir != 0:
+		found, err = p.traverse(ctx, st, t, args, now)
 	case st.outs != nil || len(st.jt) > 0:
 		found, err = p.cross(ctx, st, t, args, now)
 	default:
@@ -342,6 +344,97 @@ func (p *Pool) read(ctx context.Context, st *stmt, t *table, args []any, now str
 			}
 			out[i] = v
 		}
+	}
+	return out, nil
+}
+
+// root is a traversal's `key IN ?n`, the conjunct that reads its roots.
+func root(st *stmt) *node {
+	for _, c := range conjuncts(st.where, nil) {
+		if c.op == opIn && !c.not && c.kids[0].op == opIdent && c.kids[1].op == opParam {
+			return c
+		}
+	}
+	return nil
+}
+
+// traverse reads a self-reference's descendants or ancestors, as
+// PostgreSQL's WITH RECURSIVE does with a path array for its cycle guard:
+// the roots at depth 1, then one read per level for the rows linked to the
+// level's, each kept unless its key is already on the path that reached it.
+// The rest of the WHERE (the live rows) holds at every level.
+func (p *Pool) traverse(ctx context.Context, st *stmt, t *table, args []any, now string) ([][]any, error) {
+	in := root(st)
+	var rest []*node
+	for _, c := range conjuncts(st.where, nil) {
+		if c != in {
+			rest = append(rest, c)
+		}
+	}
+	depth, err := eval(st.rdepth, mkEnv(nil, args, now))
+	if err != nil {
+		return nil, err
+	}
+	deepest, _, isInt, _ := number(depth)
+	if !isInt || deepest < 1 {
+		return nil, errors.New("cqldrv: a traversal's depth is a positive integer")
+	}
+	key, parent := in.kids[0].col, t.index[st.rparent]
+	level, err := p.fetch(ctx, t, st.where, args, now)
+	if err != nil {
+		return nil, err
+	}
+	paths := make([]map[string]bool, len(level))
+	for i, r := range level {
+		paths[i] = map[string]bool{keyID([]any{r[key]}): true}
+	}
+	out := append([][]any(nil), level...)
+	// Down, a child's parent is a level row's key; up, a level row's parent
+	// is the next row's key.
+	from, to := key, parent
+	if st.rdir == 2 {
+		from, to = parent, key
+	}
+	for d := int64(1); d < deepest && len(level) > 0; d++ {
+		var keys []any
+		seen := map[string]bool{}
+		for _, r := range level {
+			if k := keyID([]any{r[from]}); r[from] != nil && !seen[k] {
+				seen[k] = true
+				keys = append(keys, r[from])
+			}
+		}
+		if len(keys) == 0 {
+			break
+		}
+		link := &node{op: opIn, kids: []*node{{op: opIdent, text: t.cols[to], col: to}, {op: opLit, lit: keys}}}
+		found, err := p.fetch(ctx, t, and(append(append([]*node{}, rest...), link)), args, now)
+		if err != nil {
+			return nil, err
+		}
+		by := map[string][][]any{}
+		for _, r := range found {
+			k := keyID([]any{r[to]})
+			by[k] = append(by[k], r)
+		}
+		var next [][]any
+		var nextPaths []map[string]bool
+		for i, r := range level {
+			for _, c := range by[keyID([]any{r[from]})] {
+				ck := keyID([]any{c[key]})
+				if paths[i][ck] {
+					continue
+				}
+				path := make(map[string]bool, len(paths[i])+1)
+				for k := range paths[i] {
+					path[k] = true
+				}
+				path[ck] = true
+				next, nextPaths = append(next, c), append(nextPaths, path)
+			}
+		}
+		out = append(out, next...)
+		level, paths = next, nextPaths
 	}
 	return out, nil
 }

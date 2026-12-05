@@ -368,6 +368,24 @@ func (p *parser) selectStmt() (*stmt, error) {
 // tail is a read's ORDER BY, LIMIT [PER] and OFFSET, each optional.
 func (p *parser) tail(st *stmt) error {
 	var err error
+	if up := p.word("ASCEND"); up || p.word("DESCEND") {
+		// A traversal: the WHERE reads the roots, then each level follows
+		// the parent column, down to the rows pointing at the level's keys
+		// or up to the rows the level points at, to DEPTH levels in all.
+		st.rdir = 1
+		if up {
+			st.rdir = 2
+		}
+		if st.rparent, err = p.ident(); err != nil {
+			return err
+		}
+		if err := p.expect(p.word("DEPTH")); err != nil {
+			return err
+		}
+		if st.rdepth, err = p.primary(); err != nil {
+			return err
+		}
+	}
 	if p.word("ORDER") {
 		if err := p.expect(p.word("BY")); err != nil {
 			return err
@@ -673,7 +691,7 @@ var reserved = map[string]bool{
 	"BETWEEN": true, "WHEN": true, "THEN": true, "ELSE": true, "END": true, "SELECT": true, "FROM": true,
 	"WHERE": true, "ORDER": true, "BY": true, "LIMIT": true, "OFFSET": true, "SET": true, "VALUES": true,
 	"ASC": true, "DESC": true, "NULLS": true, "PER": true, "AS": true, "JOIN": true, "LEFT": true, "ON": true,
-	"GROUP": true, "HAVING": true, "DISTINCT": true, "FILTER": true, "UNION": true, "ALL": true,
+	"GROUP": true, "HAVING": true, "DISTINCT": true, "FILTER": true, "UNION": true, "ALL": true, "ASCEND": true, "DESCEND": true, "DEPTH": true,
 }
 
 func isCmp(s string) bool {

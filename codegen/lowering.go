@@ -1370,6 +1370,7 @@ func cassandraLowering() lowering {
 			return cql.UnionSelect(u, func(t string) cql.Live { return cql.Live(live(t)) })
 		},
 		UnionSuffix: cql.UnionSuffix,
+		Recursive:   cql.Recursive,
 		TopNWindow: func(t string, cols []string, key, _, l string) string {
 			return cql.TopN(t, cols, key, cql.Live(l))
 		},

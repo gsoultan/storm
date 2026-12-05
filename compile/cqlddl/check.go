@@ -42,8 +42,10 @@ import (
 //
 // A declared union is run by cqldrv when compile/cql can write each branch.
 //
-// Not generated yet, each refused naming the construct: arcs, a self-reference (its recursive read), a unique key over an expression or with a WHERE of the model's
-// own, ON UPDATE actions, row locks and the claim, counter steps and
+// A self-reference's recursive read is run by cqldrv one level per read.
+//
+// Not generated yet, each refused naming the construct: arcs, a unique key
+// over an expression or with a WHERE of the model's own, ON UPDATE actions, row locks and the claim, counter steps and
 // INSERT … SELECT.
 func Check(s *schema.Schema) error {
 	var problems []string
@@ -101,11 +103,6 @@ func Check(s *schema.Schema) error {
 			}
 			if err != nil {
 				problems = append(problems, "  "+at(t.Pos)+t.Name+": aggregate "+a.Name+": "+err.Error())
-			}
-		}
-		for _, rel := range t.Relations {
-			if rel.Target == t.Name && !rel.ToMany && rel.Column != "" {
-				later(t, "the self-reference "+rel.Field+" (its recursive read)")
 			}
 		}
 		for _, c := range t.Columns {
