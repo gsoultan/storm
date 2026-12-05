@@ -10,6 +10,7 @@ package codegen
 
 import (
 	"fmt"
+	"go/token"
 	"slices"
 	"strconv"
 	"strings"
@@ -2039,6 +2040,13 @@ func joinStr(parts []string, sep string) string {
 	return out
 }
 
+// lowerFirst turns an exported name into the local identifier generated code
+// declares for it: a parameter, a variable, a cache.
+//
+// A column named for a Go keyword — type, func, range, select — lowers to that
+// keyword, and generated code that declares `type string` does not parse. Such
+// a name gets a trailing underscore. Every declaration and every reference
+// derives the name through here, so they agree.
 func lowerFirst(s string) string {
 	if s == "" {
 		return s
@@ -2046,6 +2054,9 @@ func lowerFirst(s string) string {
 	b := []byte(s)
 	if b[0] >= 'A' && b[0] <= 'Z' {
 		b[0] += 'a' - 'A'
+	}
+	if token.IsKeyword(string(b)) {
+		return string(b) + "_"
 	}
 	return string(b)
 }
