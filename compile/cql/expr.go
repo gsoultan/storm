@@ -27,7 +27,7 @@ import (
 // Functions are the functions cqldrv evaluates, by their names.
 var Functions = map[string]bool{
 	"lower": true, "upper": true, "trim": true, "length": true, "char_length": true,
-	"abs": true, "coalesce": true,
+	"abs": true, "coalesce": true, "nullif": true, "date_trunc": true,
 }
 
 // ErrNotYet is why a declared expression is refused: cqldrv does not
@@ -41,6 +41,7 @@ const TimestampFormat = "2006-01-02T15:04:05.000000000Z"
 type exprWriter struct {
 	b   strings.Builder
 	err error
+	agg bool // an aggregation's: count, sum, avg, min and max are written
 }
 
 func (w *exprWriter) fail(what string) {
@@ -98,13 +99,25 @@ func (w *exprWriter) expr(e schema.Expr) {
 			w.fail("an arithmetic operator")
 			return
 		}
+		if e.Arith == schema.ArithDiv {
+			// As on SQLite: a real division, rounded to the declared scale,
+			// since two integers would truncate where PostgreSQL's numeric
+			// does not.
+			w.b.WriteString("round((")
+			w.expr(e.Args[0])
+			w.b.WriteString(" * 1.0)")
+			w.b.WriteString(op)
+			w.expr(e.Args[1])
+			w.b.WriteString(", " + strconv.Itoa(e.Type.Scale) + ")")
+			return
+		}
 		w.b.WriteByte('(')
 		w.expr(e.Args[0])
 		w.b.WriteString(op)
 		w.expr(e.Args[1])
 		w.b.WriteByte(')')
 	case schema.ExprAgg:
-		w.fail("the aggregate " + e.Fn)
+		w.aggregate(e)
 	case schema.ExprWindow:
 		w.fail("the window function " + e.Fn)
 	case schema.ExprField:
@@ -113,6 +126,59 @@ func (w *exprWriter) expr(e schema.Expr) {
 		w.fail("GROUPING")
 	default:
 		w.fail("a * or an expression of an unknown kind")
+	}
+}
+
+// aggregate writes count, sum, avg, min or max, with DISTINCT and FILTER, and
+// rounded to its scale when its result is numeric, as on SQLite: cqldrv holds
+// a numeric as a double.
+func (w *exprWriter) aggregate(e schema.Expr) {
+	switch {
+	case !w.agg:
+		w.fail("the aggregate " + e.Fn + " outside an aggregation")
+		return
+	case e.Over != nil:
+		w.fail("the aggregate " + e.Fn + " over a window")
+		return
+	case len(e.Within) > 0 || e.Fn == string(schema.AggFirst):
+		w.fail("the aggregate " + e.Fn + " (FirstOf)")
+		return
+	}
+	switch schema.AggFunc(e.Fn) {
+	case schema.AggCount, schema.AggSum, schema.AggAvg, schema.AggMin, schema.AggMax:
+	default:
+		w.fail("the aggregate " + e.Fn)
+		return
+	}
+	round := e.Type.Name == schema.TypeNumeric && !e.Type.Array && e.Fn != string(schema.AggCount)
+	if round {
+		w.b.WriteString("round(")
+	}
+	w.b.WriteString(e.Fn + "(")
+	if e.Distinct {
+		w.b.WriteString("DISTINCT ")
+	}
+	for i, a := range e.Args {
+		if i > 0 {
+			w.b.WriteString(", ")
+		}
+		if a.Kind == schema.ExprStar {
+			w.b.WriteByte('*')
+			continue
+		}
+		w.expr(a)
+	}
+	if len(e.Args) == 0 {
+		w.b.WriteByte('*')
+	}
+	w.b.WriteByte(')')
+	if e.Filter != nil {
+		w.b.WriteString(" FILTER (WHERE ")
+		w.cond(*e.Filter)
+		w.b.WriteByte(')')
+	}
+	if round {
+		w.b.WriteString(", " + strconv.Itoa(e.Type.Scale) + ")")
 	}
 }
 

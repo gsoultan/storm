@@ -483,3 +483,54 @@ func TestExistsBindsAcrossScopes(t *testing.T) {
 		t.Error("an EXISTS evaluated unread")
 	}
 }
+
+func TestScalarsAggregationsUse(t *testing.T) {
+	row := []any{[]byte{1}, "Ada@x.org", int64(7), nil, "2026-08-19T13:14:15.123456789Z"}
+	for expr, want := range map[string]any{
+		`nullif("score", 7) IS NULL`: int64(1), `nullif("score", 8) = 7`: int64(1), `nullif("meta", 1) IS NULL`: int64(1),
+		`round(2.345, 2) = 2.35`: int64(1), `round("score", 2) = 7`: int64(1), `round("meta", 2) IS NULL`: int64(1),
+		`date_trunc('day', "meta") IS NULL`: int64(1), `date_trunc('year', "at") = '2026-01-01T00:00:00.000000000Z'`: int64(1),
+	} {
+		if got := run(t, expr, row, nil); got != want {
+			t.Errorf("%s = %v, want %v", expr, got, want)
+		}
+	}
+	for _, bad := range []string{`round("email", 1) = 1`, `date_trunc('day', "email") = 1`, `date_trunc('fortnight', '2026-01-01') = 1`} {
+		st := mustParse(t, `SELECT "id" FROM "users" WHERE `+bad, users())
+		if _, err := eval(st.where, mkEnv(row, nil, "")); err == nil {
+			t.Errorf("%s evaluated", bad)
+		}
+	}
+	at := "2026-08-19T13:14:15.123456789Z"
+	for unit, want := range map[string]string{
+		"microseconds": "2026-08-19T13:14:15.123456000Z", "milliseconds": "2026-08-19T13:14:15.123000000Z",
+		"second": "2026-08-19T13:14:15.000000000Z", "minute": "2026-08-19T13:14:00.000000000Z",
+		"hour": "2026-08-19T13:00:00.000000000Z", "day": "2026-08-19T00:00:00.000000000Z",
+		"week": "2026-08-17T00:00:00.000000000Z", "month": "2026-08-01T00:00:00.000000000Z",
+		"quarter": "2026-07-01T00:00:00.000000000Z", "year": "2026-01-01T00:00:00.000000000Z",
+		"decade": "2020-01-01T00:00:00.000000000Z", "century": "2001-01-01T00:00:00.000000000Z",
+		"millennium": "2001-01-01T00:00:00.000000000Z",
+	} {
+		if got, err := dateTrunc(unit, at); err != nil || got != want {
+			t.Errorf("%s: %v %v", unit, got, err)
+		}
+	}
+	if got, _ := dateTrunc("month", "2026-02-03"); got != "2026-02-01T00:00:00.000000000Z" {
+		t.Error(got)
+	}
+	if _, err := eval(&node{op: opAgg}, mkEnv(nil, nil, "")); err == nil {
+		t.Error("an aggregate outside an aggregation")
+	}
+	var a acc
+	sum := &node{op: opAgg, text: "SUM", kids: []*node{{op: opLit, lit: "x"}}}
+	if a.add(sum, mkEnv(nil, nil, "")) != nil || a.add(sum, mkEnv(nil, nil, "")) == nil {
+		t.Error("a sum of text")
+	}
+	bad := &node{op: opAgg, text: "SUM", kids: []*node{{op: opIdent, col: 9}}}
+	if a.add(bad, mkEnv(nil, nil, "")) == nil {
+		t.Error("a bad argument")
+	}
+	if a.add(&node{op: opAgg, kids: []*node{{op: opStar}, {op: opIdent, col: 9}}}, mkEnv(nil, nil, "")) == nil {
+		t.Error("a bad filter")
+	}
+}

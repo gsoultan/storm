@@ -1363,6 +1363,9 @@ func cassandraLowering() lowering {
 		JoinDeclaredWhere: func(j *schema.Join, driving string) (string, error) {
 			return cql.JoinDeclaredWhere(j, cql.Live(driving))
 		},
+		AggregateSelect: cql.AggregateSelect,
+		AggregateSuffix: cql.AggregateSuffix,
+		AggregateWhere:  cql.AggregateWhere,
 		TopNWindow: func(t string, cols []string, key, _, l string) string {
 			return cql.TopN(t, cols, key, cql.Live(l))
 		},

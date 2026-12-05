@@ -132,8 +132,24 @@ func (p *Pool) bound(ctx context.Context, q string) (*stmt, *table, error) {
 			st.jt = append(st.jt, u)
 		}
 		tabs, aliases, offs := joined(st, t)
+		grouped := st.grouped()
+		outputs := map[*node]bool{}
+		if grouped {
+			// An aggregation's ORDER BY names its outputs, not its rows.
+			for _, o := range st.order {
+				outputs[o] = true
+			}
+		}
 		for _, n := range st.nodes() {
+			if outputs[n] {
+				continue
+			}
 			if err := bindJoin(n, tabs, aliases, offs); err != nil {
+				return nil, nil, err
+			}
+		}
+		if grouped {
+			if err := bindGroup(st); err != nil {
 				return nil, nil, err
 			}
 		}

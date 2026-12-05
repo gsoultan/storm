@@ -36,8 +36,11 @@ import (
 // declared aggregation, or with an expression cqldrv does not evaluate, is
 // refused naming it.
 //
-// Not generated yet, each refused naming the construct: unions, aggregates,
-// arcs, a self-reference (its recursive read), a unique key over an expression or with a WHERE of the model's
+// A declared aggregation is run by cqldrv when compile/cql can write it:
+// grouping sets, FirstOf, a window or an expression cqldrv does not evaluate
+// is refused naming it.
+//
+// Not generated yet, each refused naming the construct: unions, arcs, a self-reference (its recursive read), a unique key over an expression or with a WHERE of the model's
 // own, ON UPDATE actions, row locks and the claim, counter steps and
 // INSERT … SELECT.
 func Check(s *schema.Schema) error {
@@ -57,7 +60,6 @@ func Check(s *schema.Schema) error {
 	}
 	for _, t := range s.Tables {
 		for what, used := range map[string]bool{
-			"an aggregate":            len(t.Aggregates) > 0,
 			"a polymorphic reference": len(t.Arcs) > 0 || len(t.AnyRefs) > 0,
 			"a projection":            len(t.Projections) > 0,
 			"Takes":                   t.Takes,
@@ -79,6 +81,18 @@ func Check(s *schema.Schema) error {
 			}
 			if err != nil {
 				problems = append(problems, "  "+at(t.Pos)+t.Name+": join "+j.Name+": "+err.Error())
+			}
+		}
+		for _, a := range t.Aggregates {
+			_, err := cql.AggregateSelect(t.Name, a)
+			if err == nil {
+				_, err = cql.AggregateSuffix(a)
+			}
+			if err == nil {
+				_, err = cql.AggregateWhere(a)
+			}
+			if err != nil {
+				problems = append(problems, "  "+at(t.Pos)+t.Name+": aggregate "+a.Name+": "+err.Error())
 			}
 		}
 		for _, rel := range t.Relations {

@@ -222,6 +222,7 @@ database is involved.
 | Relations and fetch plans | **yes** | Plans, has-many, its inverse and many-to-many load as on every target: one keyed or `IN` read per level. `ChildTop` reads the children of every parent in one scan and keeps the first n of each (`LIMIT n PER` the key) in the driver |
 | Declared joins | **a hash join in the driver** | The declaring table is read with its own conjuncts; each joined table is then read once, by `IN` over the keys the rows so far carry when its ON clause is an equality with an earlier table (a keyed read when that column is its primary key), or scanned otherwise. Inner and LEFT joins, any ON expression, the declared WHERE, order and paging, and `Count` run as on SQL. A join over a CTE, an aggregate, a window function or a JSON field is refused by name until stage 4 |
 | `Has…`/`HasNo…`, probes | **an EXISTS the driver answers** | The related table is read once per statement, filtered by what the EXISTS says about it alone, and grouped by the key it is correlated on; each row is then a lookup. The read costs a scan of the related table |
+| Aggregations | **grouped in the driver** | The rows are read as any other read (a join's tables included), then grouped, with `count`, `sum`, `avg`, `min` and `max`, `DISTINCT`, `FILTER`, `HAVING`, ordering by any output and paging over the groups. `date_trunc` (in UTC), `nullif` and the other evaluated functions may group. A numeric result is a double rounded to its declared scale, as on SQLite. Grouping sets, `FirstOf` and window functions are refused by name until a later stage |
 | Versioned update | **yes** | A stale version is `runtime.ErrStaleWrite` |
 | Transactions | **a unit of work** | `StartTx` runs its writes as they come; `Rollback` after a write returns `cqldrv.ErrNoRollback` |
 | `RETURNING`, upsert, row locks | **not generated** | A lightweight transaction applies or does not; it names no conflict target and returns nothing |
@@ -230,8 +231,8 @@ database is involved.
 ### Cassandra: what is not generated yet
 
 `storm portable cassandra` and `storm generate -dialect cassandra` refuse each
-of these by name, until the stage that adds it: aggregates and grouping
-(a declared join over one included), unions, a self-reference (its recursive read), projections,
+of these by name, until the stage that adds it: grouping sets, `FirstOf`,
+window functions, a declared join over an aggregation, unions, a self-reference (its recursive read), projections,
 arcs and polymorphic references, a `CHECK` or generated column whose expression the
 driver cannot evaluate, a unique key
 over an expression or with a WHERE of its own, `ON UPDATE` actions,

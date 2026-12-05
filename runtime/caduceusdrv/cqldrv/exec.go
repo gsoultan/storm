@@ -283,6 +283,12 @@ func (p *Pool) query(ctx context.Context, q string, args []any) (runtime.Rows, e
 	if st.sel == selCount {
 		return &rows{vals: [][]any{{int64(len(found))}}}, nil
 	}
+	grouped := len(st.aggs) > 0 || len(st.group) > 0 || st.having != nil
+	if grouped {
+		if found, err = group(st, found, args, now); err != nil {
+			return nil, err
+		}
+	}
 	if len(st.order) > 0 {
 		if err := order(st, found, args, now); err != nil {
 			return nil, err
@@ -305,6 +311,10 @@ func (p *Pool) query(ctx context.Context, q string, args []any) (runtime.Rows, e
 			out.vals[i] = []any{int64(1)}
 			continue
 		}
+		if grouped {
+			out.vals[i] = r
+			continue
+		}
 		if st.outs != nil {
 			v := make([]any, len(st.outs))
 			for j, o := range st.outs {
@@ -322,6 +332,146 @@ func (p *Pool) query(ctx context.Context, q string, args []any) (runtime.Rows, e
 		out.vals[i] = v
 	}
 	return out, nil
+}
+
+// group folds the rows an aggregation read into its output rows, one per
+// group in the order each group is first met, with the HAVING applied. With
+// no GROUP BY the whole read is one group, so there is a row however few rows
+// were read.
+func group(st *stmt, found [][]any, args []any, now string) ([][]any, error) {
+	at := map[string]int{}
+	var firsts [][]any
+	var accs [][]acc
+	for _, r := range found {
+		e := mkEnv(r, args, now)
+		keys := make([]any, len(st.group))
+		for i, g := range st.group {
+			v, err := eval(g, e)
+			if err != nil {
+				return nil, err
+			}
+			keys[i] = v
+		}
+		k := keyID(keys)
+		i, ok := at[k]
+		if !ok {
+			i = len(firsts)
+			at[k] = i
+			firsts, accs = append(firsts, r), append(accs, make([]acc, len(st.aggs)))
+		}
+		for j, a := range st.aggs {
+			if err := accs[i][j].add(a, e); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if len(st.group) == 0 && len(firsts) == 0 {
+		firsts, accs = append(firsts, nil), append(accs, make([]acc, len(st.aggs)))
+	}
+	var out [][]any
+	for i, r := range firsts {
+		res := make([]any, len(st.aggs))
+		for j, a := range st.aggs {
+			res[j] = accs[i][j].result(a)
+		}
+		e := mkEnv(r, args, now)
+		e[5] = res
+		if st.having != nil {
+			h, err := eval(st.having, e)
+			if err != nil {
+				return nil, err
+			}
+			if truth(h) != 1 {
+				continue
+			}
+		}
+		v := make([]any, len(st.outs))
+		for j, o := range st.outs {
+			var err error
+			if v[j], err = eval(o, e); err != nil {
+				return nil, err
+			}
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+// acc is one aggregate's running result over one group.
+type acc struct {
+	n    int64           // the values counted
+	v    any             // the sum, the least or the greatest so far
+	seen map[string]bool // a DISTINCT aggregate's values so far
+}
+
+// add folds the row e holds into a, if a's FILTER passes it and its argument
+// is not NULL (count(*) counts every row).
+func (a *acc) add(n *node, e env) error {
+	if len(n.kids) > 1 {
+		f, err := eval(n.kids[1], e)
+		if err != nil {
+			return err
+		}
+		if truth(f) != 1 {
+			return nil
+		}
+	}
+	var v any = int64(1)
+	if n.kids[0].op != opStar {
+		var err error
+		if v, err = eval(n.kids[0], e); err != nil || v == nil {
+			return err
+		}
+	}
+	if n.not {
+		k := keyID([]any{v})
+		if a.seen[k] {
+			return nil
+		}
+		if a.seen == nil {
+			a.seen = map[string]bool{}
+		}
+		a.seen[k] = true
+	}
+	a.n++
+	switch n.text {
+	case "SUM", "AVG":
+		if a.v == nil {
+			a.v = v
+			return nil
+		}
+		s, err := arith("+", a.v, v)
+		a.v = s
+		return err
+	case "MIN":
+		if a.v == nil || compare(v, a.v) < 0 {
+			a.v = v
+		}
+	case "MAX":
+		if a.v == nil || compare(v, a.v) > 0 {
+			a.v = v
+		}
+	}
+	return nil
+}
+
+// result is a's value: a count is never NULL; the rest are NULL over no
+// values, as in SQL; an average is a double.
+func (a *acc) result(n *node) any {
+	switch n.text {
+	case "COUNT":
+		return a.n
+	case "AVG":
+		if a.n == 0 {
+			return nil
+		}
+		i, f, isInt, _ := number(a.v)
+		if isInt {
+			f = float64(i)
+		}
+		return f / float64(a.n)
+	}
+	return a.v
 }
 
 // perLimit keeps, in order, the first LIMIT rows for each value of st.per.

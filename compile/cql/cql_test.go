@@ -203,3 +203,64 @@ func TestJoinsAndExpressions(t *testing.T) {
 		t.Error("a bad output")
 	}
 }
+
+func TestAggregates(t *testing.T) {
+	col := func(c string) schema.Expr { return schema.Expr{Kind: schema.ExprCol, Col: c} }
+	num := schema.Type{Name: schema.TypeNumeric, Scale: 2}
+	n := schema.Expr{Kind: schema.ExprAgg, Fn: "count", Args: []schema.Expr{{Kind: schema.ExprStar}}}
+	agg := &schema.Aggregate{
+		By: []schema.GroupTerm{{Expr: col("status"), As: "Status"},
+			{Expr: schema.Expr{Kind: schema.ExprFunc, Fn: "date_trunc", Args: []schema.Expr{
+				{Kind: schema.ExprLit, Lit: schema.Literal{Kind: schema.TypeText, S: "day"}}, col("at")}}, As: "Day"}},
+		Terms: []schema.AggregateTerm{
+			{Expr: n, As: "N"},
+			{Expr: schema.Expr{Kind: schema.ExprAgg, Fn: "sum", Distinct: true, Args: []schema.Expr{col("qty")}, Type: num,
+				Filter: &schema.Cond{Kind: schema.CondCmp, Op: ">", Left: col("qty"), Right: schema.Expr{Kind: schema.ExprParam}}}, As: "Qty"},
+			{Expr: schema.Expr{Kind: schema.ExprAgg, Fn: "count"}, As: "All"},
+			{Expr: schema.Expr{Kind: schema.ExprBinary, Arith: schema.ArithDiv, Type: num, Args: []schema.Expr{
+				{Kind: schema.ExprAgg, Fn: "sum", Args: []schema.Expr{col("qty")}}, n}}, As: "Per"},
+		},
+		Joins: []schema.JoinTable{
+			{Kind: schema.JoinInner, Table: "users", Alias: "u", On: schema.Cond{Kind: schema.CondCmp, Op: "=", Left: col("uid"), Right: col("id")}},
+			{Kind: schema.JoinLeft, Table: "tags", On: schema.Cond{Kind: schema.CondIsNotNull, Left: col("id")}},
+		},
+		Having:  &schema.Cond{Kind: schema.CondCmp, Op: ">", Left: n, Right: schema.Expr{Kind: schema.ExprLit, Lit: schema.Literal{Kind: schema.TypeInt4, I: 1}}},
+		OrderBy: []schema.AggOrder{{As: "N", Desc: true}, {As: "Status"}},
+		Where:   &schema.Cond{Kind: schema.CondIsNull, Left: col("gone")},
+	}
+	sel, err := cql.AggregateSelect("orders", agg)
+	want := `SELECT "status" AS "status", date_trunc('day', "at") AS "day", count(*) AS "n", ` +
+		`round(sum(DISTINCT "qty") FILTER (WHERE "qty" > ?1), 2) AS "qty", count(*) AS "all", ` +
+		`round((sum("qty") * 1.0) / count(*), 2) AS "per" FROM "orders" JOIN "users" AS "u" ON "uid" = "id" LEFT JOIN "tags" ON "id" IS NOT NULL`
+	if err != nil || sel != want {
+		t.Errorf("got\n%s\nwant\n%s\n%v", sel, want, err)
+	}
+	suf, err := cql.AggregateSuffix(agg)
+	if wantS := ` GROUP BY "status", date_trunc('day', "at") HAVING count(*) > 1 ORDER BY "n" DESC, "status", "day"`; err != nil || suf != wantS {
+		t.Errorf("suffix %q %v", suf, err)
+	}
+	if w, err := cql.AggregateWhere(agg); err != nil || w != `"gone" IS NULL` {
+		t.Errorf("where %q %v", w, err)
+	}
+	if w, err := cql.AggregateWhere(&schema.Aggregate{}); err != nil || w != "" {
+		t.Error(w, err)
+	}
+	if s, _ := cql.AggregateSuffix(&schema.Aggregate{}); s != "" {
+		t.Error(s)
+	}
+	for name, bad := range map[string]*schema.Aggregate{
+		"grouping sets":    {Sets: &schema.GroupingSets{}},
+		"JSON array":       {Joins: []schema.JoinTable{{Kind: schema.JoinElements}}},
+		"over a window":    {Terms: []schema.AggregateTerm{{Expr: schema.Expr{Kind: schema.ExprAgg, Fn: "sum", Over: &schema.Window{}}}}},
+		"FirstOf":          {Terms: []schema.AggregateTerm{{Expr: schema.Expr{Kind: schema.ExprAgg, Fn: "first"}}}},
+		"the aggregate xx": {Terms: []schema.AggregateTerm{{Expr: schema.Expr{Kind: schema.ExprAgg, Fn: "xx"}}}},
+		"window function":  {Terms: []schema.AggregateTerm{{Expr: schema.Expr{Kind: schema.ExprWindow, Fn: "rank"}}}},
+	} {
+		if _, err := cql.AggregateSelect("t", bad); err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if _, err := cql.Expr(n); err == nil || !strings.Contains(err.Error(), "outside an aggregation") {
+		t.Error(err)
+	}
+}

@@ -39,6 +39,11 @@ type stmt struct {
 	// per is the column a LIMIT counts within (`LIMIT n PER "c"`): at most
 	// n rows for each of its values, or "".
 	per string
+	// group and having are an aggregation's GROUP BY and HAVING; aggs are
+	// its aggregate calls, each node's col its slot among the results.
+	group  []*node
+	having *node
+	aggs   []*node
 	// rows are an INSERT's VALUES; sets an UPDATE's assigned values, one per
 	// column of cols.
 	rows [][]*node
@@ -70,6 +75,7 @@ func (st *stmt) clone() *stmt {
 	c.order = cloneNodes(st.order)
 	c.outs, c.jon = cloneNodes(st.outs), cloneNodes(st.jon)
 	c.sets = cloneNodes(st.sets)
+	c.group, c.having, c.aggs = cloneNodes(st.group), cloneNode(st.having), nil
 	c.rows = make([][]*node, len(st.rows))
 	for i, r := range st.rows {
 		c.rows[i] = cloneNodes(r)
@@ -84,10 +90,28 @@ func (st *stmt) nodes() []*node {
 	out = append(out, st.outs...)
 	out = append(out, st.jon...)
 	out = append(out, st.sets...)
+	out = append(out, st.group...)
+	out = append(out, st.having)
 	for _, r := range st.rows {
 		out = append(out, r...)
 	}
 	return out
+}
+
+// grouped reports an aggregation: a GROUP BY, or an aggregate among the
+// outputs, which makes the whole read one group.
+func (st *stmt) grouped() bool {
+	if len(st.group) > 0 || st.having != nil {
+		return true
+	}
+	for _, o := range st.outs {
+		found := false
+		walk(o, func(x *node) { found = found || x.op == opAgg })
+		if found {
+			return true
+		}
+	}
+	return false
 }
 
 func cloneNode(n *node) *node {

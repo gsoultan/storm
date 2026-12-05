@@ -15,6 +15,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/gsoultan/storm/v2/runtime"
@@ -62,6 +63,10 @@ const (
 	// opExists is EXISTS (SELECT 1 FROM text AS lit WHERE kids[0]), one
 	// table correlated with the row it is evaluated against.
 	opExists
+	// opAgg is an aggregate call (text COUNT, SUM, AVG, MIN or MAX; not for
+	// DISTINCT; kids[0] its argument, kids[1] its FILTER): evaluated, it is
+	// its group's result, slot col of the env's results.
+	opAgg
 )
 
 // walk calls f on n and every node below it.
@@ -79,8 +84,9 @@ var errEval = errors.New("cqldrv: an expression cqldrv cannot evaluate")
 
 // env is what an expression is evaluated against: the row, the statement's
 // arguments, the statement's instant (the one now() every row sees), the outer
-// row of a correlated EXISTS, and the EXISTS read for the statement, by node.
-type env [5]any
+// row of a correlated EXISTS, the EXISTS read for the statement, by node, and
+// a group's aggregate results.
+type env [6]any
 
 func mkEnv(row, args []any, now string) env { return env{row, args, now} }
 
@@ -103,6 +109,12 @@ func eval(n *node, e env) (any, error) {
 			return nil, errors.New("cqldrv: no column " + n.text)
 		}
 		return row[n.col], nil
+	case opAgg:
+		res, _ := e[5].([]any)
+		if n.col < 0 || n.col >= len(res) {
+			return nil, errors.New("cqldrv: an aggregate outside an aggregation")
+		}
+		return res[n.col], nil
 	case opExists:
 		subs, _ := e[4].(map[*node]*sub)
 		s := subs[n]
@@ -573,6 +585,26 @@ func call(n *node, e env) (any, error) {
 			return int64(len(b)), nil
 		}
 		return int64(utf8.RuneCountInString(text(arg(0)))), nil
+	case "NULLIF":
+		if arg(0) != nil && arg(1) != nil && compare(arg(0), arg(1)) == 0 {
+			return nil, nil
+		}
+		return arg(0), nil
+	case "ROUND":
+		places, _, _, _ := number(arg(1))
+		switch x := arg(0).(type) {
+		case int64, nil:
+			return x, nil
+		case float64:
+			m := math.Pow(10, float64(places))
+			return math.Round(x*m) / m, nil
+		}
+		return nil, errors.New("cqldrv: round of a non-number")
+	case "DATE_TRUNC":
+		if arg(0) == nil || arg(1) == nil {
+			return nil, nil
+		}
+		return dateTrunc(strings.ToLower(text(arg(0))), text(arg(1)))
 	case "ABS":
 		switch x := arg(0).(type) {
 		case int64:
@@ -741,4 +773,49 @@ func scalarEq(a, b any) bool {
 		return b == nil
 	}
 	return false
+}
+
+// dateTrunc is PostgreSQL's date_trunc over a time held as text, in UTC: a
+// week starts on Monday, and a century or a millennium on its year 1.
+func dateTrunc(unit, v string) (any, error) {
+	t, err := time.Parse(time.RFC3339Nano, v)
+	if err != nil {
+		if t, err = time.Parse("2006-01-02", v); err != nil {
+			return nil, errors.New("cqldrv: date_trunc of " + strconv.Quote(v) + ", not a time")
+		}
+	}
+	t = t.UTC()
+	y, m, d := t.Date()
+	day := func(y int, m time.Month, d int) time.Time { return time.Date(y, m, d, 0, 0, 0, 0, time.UTC) }
+	switch unit {
+	case "microseconds":
+		t = t.Truncate(time.Microsecond)
+	case "milliseconds":
+		t = t.Truncate(time.Millisecond)
+	case "second":
+		t = t.Truncate(time.Second)
+	case "minute":
+		t = t.Truncate(time.Minute)
+	case "hour":
+		t = t.Truncate(time.Hour)
+	case "day":
+		t = day(y, m, d)
+	case "week":
+		t = day(y, m, d-(int(t.Weekday())+6)%7)
+	case "month":
+		t = day(y, m, 1)
+	case "quarter":
+		t = day(y, (m-1)/3*3+1, 1)
+	case "year":
+		t = day(y, 1, 1)
+	case "decade":
+		t = day(y-y%10, 1, 1)
+	case "century":
+		t = day((y-1)/100*100+1, 1, 1)
+	case "millennium":
+		t = day((y-1)/1000*1000+1, 1, 1)
+	default:
+		return nil, errors.New("cqldrv: date_trunc has no unit " + strconv.Quote(unit))
+	}
+	return t.Format(TimestampFormat), nil
 }

@@ -94,6 +94,9 @@ func TestRefusals(t *testing.T) {
 				{Name: "j3", OrderBy: []schema.JoinOrder{{Expr: schema.Expr{Kind: schema.ExprWindow, Fn: "rank"}}}},
 				{Name: "j4", Where: &schema.Cond{Kind: schema.CondCmp, Op: "=", Left: schema.Expr{Kind: schema.ExprField}}},
 				{Name: "ok", Select: []schema.JoinCol{{Expr: schema.Expr{Kind: schema.ExprCol, Col: "id"}, As: "ID"}}}},
+			Aggregates: []*schema.Aggregate{{Name: "Sets", Sets: &schema.GroupingSets{}}, {Name: "Fine"}, {Name: "BadHaving",
+				Having: &schema.Cond{Kind: schema.CondCmp, Left: schema.Expr{Kind: schema.ExprWindow, Fn: "rank"}}},
+				{Name: "BadWhere", Where: &schema.Cond{Kind: 99}}},
 			Relations: []*schema.Relation{{Field: "Parent", Target: "t", Column: "id"}, {Field: "Kids", Target: "t", ToMany: true}},
 			Checks: []*schema.Check{
 				{Name: "ck_ok", Expr: `g BETWEEN 1 AND 2 AND lower("d") IS NOT NULL OR CASE WHEN d > 0 THEN TRUE ELSE FALSE END`},
@@ -117,11 +120,11 @@ func TestRefusals(t *testing.T) {
 	if err == nil {
 		t.Fatal("accepted")
 	}
-	if strings.Contains(err.Error(), "ck_ok") || strings.Contains(err.Error(), "arc") || strings.Contains(err.Error(), "join ok") {
+	if strings.Contains(err.Error(), "ck_ok") || strings.Contains(err.Error(), "arc") || strings.Contains(err.Error(), "join ok") || strings.Contains(err.Error(), "Fine") {
 		t.Errorf("an evaluable check, or an arc's, was refused:\n%v", err)
 	}
 	for _, want := range []string{
-		"a union", "m.go:3: t: join j: compile/cql: a join over a declared aggregation", "join j2: compile/cql: not run on Cassandra yet: the aggregate sum", "join j3: compile/cql: not run on Cassandra yet: the window function rank", "join j4: compile/cql: not run on Cassandra yet: a JSON field", "Takes", "the self-reference Parent", "Lockable", "t.g's generated expression: a cast",
+		"a union", "aggregate Sets: compile/cql: not run on Cassandra yet: grouping sets", "aggregate BadHaving: compile/cql: not run on Cassandra yet: the window function rank", "aggregate BadWhere: compile/cql: not run on Cassandra yet: a predicate", "m.go:3: t: join j: compile/cql: a join over a declared aggregation", "join j2: compile/cql: not run on Cassandra yet: the aggregate sum", "join j3: compile/cql: not run on Cassandra yet: the window function rank", "join j4: compile/cql: not run on Cassandra yet: a JSON field", "Takes", "the self-reference Parent", "Lockable", "t.g's generated expression: a cast",
 		"check ck_fn: the function random", "check ck_col: no column nope", "check ck_op: the operator ~",
 		"check ck_q: no column nope", "check ck_open: an unterminated quote",
 		"default random()", "unique key uq over an expression", "unique index ix_w with a WHERE",

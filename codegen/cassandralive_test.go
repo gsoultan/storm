@@ -502,6 +502,26 @@ func (p *cqPost) Joins(j *storm.Joins) {
 		OrderDesc(&p.Views)
 }
 
+// Aggregates declares a grouped aggregation with a FILTER and a HAVING, one
+// ordered by a measure, and one over the whole table.
+func (p *cqPost) Aggregates(a *storm.Aggregates) {
+	by := a.Named("ByAuthor")
+	by.By(&p.Author)
+	n := by.Count("Posts")
+	by.Sum(&p.Views, "Views")
+	by.Max(&p.Views, "TopViews")
+	by.CountOf(&p.Views, "Big").Filter(a.Gte(&p.Views, a.Lit(5)))
+	by.Having(a.Gt(n, 0))
+
+	top := a.Named("TopAuthors")
+	top.By(&p.Author)
+	top.OrderDesc(top.Sum(&p.Views, "Views"))
+
+	all := a.Named("Totals")
+	all.Count("Posts")
+	all.Avg(&p.Views, "Mean")
+}
+
 func (a *cqAuthor) Joins(j *storm.Joins) {
 	var p cqPost
 	j.Named("WithTitles").
@@ -531,6 +551,7 @@ func TestGeneratedRelationsRunAgainstCassandra(t *testing.T) {
 		"TestExistsPredicates",
 		"TestProbesFilterOnTheChild",
 		"TestDeclaredJoins",
+		"TestAggregations",
 	})
 }
 
@@ -722,6 +743,35 @@ func TestDeclaredJoins(t *testing.T) {
 	}
 	if len(left) != 4 || len(byName[f.ann.Name]) != 2 || byName[f.cy.Name][0] != "-" || byName[f.bob.Name][0] != "b1" {
 		t.Fatalf("the left join: %v", byName)
+	}
+}
+
+func TestAggregations(t *testing.T) {
+	f := seed(t)
+	q := cqpost.New().Where(cqpost.AuthorID.In(f.ann.ID, f.bob.ID, f.cy.ID))
+	by, err := q.AllByAuthor(ctx, ex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Grouped by author, in key order; cy's only post and ann's a3 are deleted.
+	if len(by) != 2 || by[0].Posts != 2 || by[0].Views.V.String() != "14" || by[0].TopViews.V != 9 ||
+		by[0].Big != 2 || by[1].Posts != 1 || by[1].Big != 0 {
+		t.Fatalf("ByAuthor: %+v", by)
+	}
+	top, err := q.AllTopAuthors(ctx, ex)
+	if err != nil || len(top) != 2 || top[0].Views.V.String() != "14" || top[1].Views.V.String() != "1" {
+		t.Fatalf("TopAuthors: %+v %v", top, err)
+	}
+	if one, err := q.Limit(1).Offset(1).AllTopAuthors(ctx, ex); err != nil || len(one) != 1 || one[0].Views.V.String() != "1" {
+		t.Fatalf("a page of TopAuthors: %+v %v", one, err)
+	}
+	tot, err := q.AllTotals(ctx, ex)
+	if err != nil || len(tot) != 1 || tot[0].Posts != 3 || tot[0].Mean.V.String() != "5" {
+		t.Fatalf("Totals: %+v %v", tot, err)
+	}
+	none, err := cqpost.New().Where(cqpost.Views.Gt(1 << 40)).AllTotals(ctx, ex)
+	if err != nil || len(none) != 1 || none[0].Posts != 0 || none[0].Mean.Valid {
+		t.Fatalf("Totals over no rows: %+v %v", none, err)
 	}
 }
 `

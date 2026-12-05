@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/gsoultan/caduceus/cassandra"
@@ -489,6 +490,75 @@ func TestJoinsAgainstCassandra(t *testing.T) {
 		`SELECT "email" FROM "a_parents" JOIN "a_kids" ON EXISTS (SELECT 1 FROM "a_kids" WHERE "id" = 1)`,
 		`SELECT "email" FROM "a_parents" LEFT "a_kids" ON 1 = 1`,
 		`SELECT "email" FROM "a_parents" JOIN "a_kids" 1 = 1`,
+	} {
+		if _, err := p.Query(ctx, bad, nil); err == nil {
+			t.Errorf("ran %s", bad)
+		}
+	}
+}
+
+func TestAggregatesAgainstCassandra(t *testing.T) {
+	p, _ := livePool(t)
+	ctx := context.Background()
+	ins := `INSERT INTO "a_items" ("id", "qty", "price", "label") VALUES (?1, ?2, ?3, ?4)`
+	for i, r := range []struct {
+		qty, price int64
+		label      any
+	}{{1, 10, "a"}, {2, 10, "a"}, {3, 5, "b"}, {4, 5, nil}, {2, 7, "b"}} {
+		exec(t, p, ins, int64(i+1), r.qty, r.price, r.label)
+	}
+	q := `SELECT "label" AS "label", count(*) AS "n", count(DISTINCT "price") AS "prices", sum("qty") AS "qty", ` +
+		`avg("qty") AS "mean", min("price") AS "lo", max("total") AS "hi", sum("qty") FILTER (WHERE "price" > 6) AS "dear", ` +
+		`round(sum("qty") * 1.0 / count(*), 2) AS "per" ` +
+		`FROM "a_items" WHERE "qty" < ?1 GROUP BY "label" HAVING count(*) >= ?2 ORDER BY "qty" DESC, "label" LIMIT ?3`
+	got := all(t, p, q, int64(100), int64(1), int64(10))
+	want := [][]any{
+		{"b", int64(2), int64(2), int64(5), 2.5, int64(5), int64(15), int64(2), 2.5},
+		{nil, int64(1), int64(1), int64(4), 4.0, int64(5), int64(20), nil, 4.0},
+		{"a", int64(2), int64(1), int64(3), 1.5, int64(10), int64(20), int64(3), 1.5},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("groups: %v", got)
+	}
+	for i := range want {
+		for j := range want[i] {
+			if got[i][j] != want[i][j] {
+				t.Errorf("row %d col %d: %#v, want %#v (%v)", i, j, got[i][j], want[i][j], got[i])
+			}
+		}
+	}
+	if got := all(t, p, q, int64(100), int64(2), int64(1)); len(got) != 1 || got[0][0] != "b" {
+		t.Errorf("HAVING and LIMIT: %v", got)
+	}
+	// No GROUP BY: one row, however few rows were read.
+	got = all(t, p, `SELECT count(*) AS "n", sum("qty") AS "s", avg("qty") AS "m" FROM "a_items" WHERE "qty" > ?1`, int64(50))
+	if len(got) != 1 || got[0][0] != int64(0) || got[0][1] != nil || got[0][2] != nil {
+		t.Errorf("an empty aggregation: %v", got)
+	}
+	// Grouped by an expression, across a join.
+	exec(t, p, insParent, k(1), "g1@x", int64(1), true)
+	exec(t, p, insParent, k(2), "g2@x", int64(2), false)
+	for i, parent := range []byte{1, 1, 2} {
+		exec(t, p, `INSERT INTO "a_kids" ("id", "parent") VALUES (?1, ?2)`, k(byte(10+i)), k(parent))
+	}
+	got = all(t, p, `SELECT "a_parents"."email" AS "email", date_trunc('year', "a_parents"."at") AS "y", count("k"."id") AS "kids" `+
+		`FROM "a_parents" LEFT JOIN "a_kids" AS "k" ON "k"."parent" = "a_parents"."id" `+
+		`GROUP BY "a_parents"."email", date_trunc('year', "a_parents"."at") ORDER BY "kids" DESC`)
+	if len(got) != 2 || got[0][0] != "g1@x" || got[0][2] != int64(2) || !strings.HasSuffix(got[0][1].(string), "-01-01T00:00:00.000000000Z") {
+		t.Errorf("a join's aggregation: %v", got)
+	}
+	for _, bad := range []string{
+		`SELECT count(*) AS "n" FROM "a_items" ORDER BY "nope"`,
+		`SELECT count(*) AS "n" FROM "a_items" ORDER BY count(*)`,
+		`SELECT sum(count(*)) AS "n" FROM "a_items"`,
+		`SELECT count(*) AS "n" FROM "a_items" GROUP "label"`,
+		`SELECT count(*) FILTER "x" AS "n" FROM "a_items"`,
+		`SELECT count(*) FILTER (WHERE ) AS "n" FROM "a_items"`,
+		`SELECT count(* AS "n" FROM "a_items"`,
+		`SELECT count(DISTINCT) AS "n" FROM "a_items"`,
+		`SELECT count(*) AS "n" FROM "a_items" HAVING`,
+		`SELECT count(*) AS "n" FROM "a_items" GROUP BY`,
+		`SELECT count(*) FILTER (WHERE "id" > 0 AS "n" FROM "a_items"`,
 	} {
 		if _, err := p.Query(ctx, bad, nil); err == nil {
 			t.Errorf("ran %s", bad)

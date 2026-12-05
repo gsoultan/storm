@@ -256,7 +256,7 @@ func (p *parser) statement() (*stmt, error) {
 func (p *parser) selectStmt() (*stmt, error) {
 	st := &stmt{kind: kSelect}
 	switch {
-	case p.is(tWord, "COUNT"):
+	case p.is(tWord, "COUNT") && p.countAll():
 		p.i++
 		if err := p.expect(p.punct("(") && p.punct("*") && p.punct(")")); err != nil {
 			return nil, err
@@ -339,6 +339,26 @@ func (p *parser) selectStmt() (*stmt, error) {
 	}
 	if st.where, err = p.whereClause(); err != nil {
 		return nil, err
+	}
+	if p.word("GROUP") {
+		if err := p.expect(p.word("BY")); err != nil {
+			return nil, err
+		}
+		for {
+			e, err := p.expr()
+			if err != nil {
+				return nil, err
+			}
+			st.group = append(st.group, e)
+			if !p.punct(",") {
+				break
+			}
+		}
+	}
+	if p.word("HAVING") {
+		if st.having, err = p.expr(); err != nil {
+			return nil, err
+		}
 	}
 	if p.word("ORDER") {
 		if err := p.expect(p.word("BY")); err != nil {
@@ -615,6 +635,7 @@ var reserved = map[string]bool{
 	"BETWEEN": true, "WHEN": true, "THEN": true, "ELSE": true, "END": true, "SELECT": true, "FROM": true,
 	"WHERE": true, "ORDER": true, "BY": true, "LIMIT": true, "OFFSET": true, "SET": true, "VALUES": true,
 	"ASC": true, "DESC": true, "NULLS": true, "PER": true, "AS": true, "JOIN": true, "LEFT": true, "ON": true,
+	"GROUP": true, "HAVING": true, "DISTINCT": true, "FILTER": true,
 }
 
 func isCmp(s string) bool {
@@ -755,6 +776,9 @@ func (p *parser) primary() (*node, error) {
 			// written that way.
 			return &node{op: opIdent, text: strings.ToLower(p.raws[p.i-1]), col: -1}, nil
 		}
+		if aggregates[w] {
+			return p.aggregate(w)
+		}
 		n := &node{op: opCall, text: w}
 		if p.punct(")") {
 			return n, nil
@@ -772,6 +796,51 @@ func (p *parser) primary() (*node, error) {
 		return n, p.expect(p.punct(")"))
 	}
 	return nil, p.unexpected()
+}
+
+// countAll reports SELECT count(*) FROM, the count of a read's rows, as
+// against a count among an aggregation's outputs.
+func (p *parser) countAll() bool {
+	at := p.i + 1
+	for _, want := range []string{"(", "*", ")"} {
+		if at >= len(p.kinds) || p.kinds[at] != tPunct || p.texts[at] != want {
+			return false
+		}
+		at++
+	}
+	return at < len(p.kinds) && p.kinds[at] == tWord && p.texts[at] == "FROM"
+}
+
+// aggregates are the aggregate functions an aggregation's outputs, HAVING
+// and FILTER may use.
+var aggregates = map[string]bool{"COUNT": true, "SUM": true, "AVG": true, "MIN": true, "MAX": true}
+
+// aggregate is fn([DISTINCT] arg | *) [FILTER (WHERE cond)], after its name
+// and the opening parenthesis: kids[0] is the argument, kids[1] the filter.
+func (p *parser) aggregate(fn string) (*node, error) {
+	n := &node{op: opAgg, text: fn, not: p.word("DISTINCT")}
+	arg, err := p.expr()
+	if err != nil {
+		return nil, err
+	}
+	n.kids = []*node{arg}
+	if err := p.expect(p.punct(")")); err != nil {
+		return nil, err
+	}
+	if p.word("FILTER") {
+		if err := p.expect(p.punct("(") && p.word("WHERE")); err != nil {
+			return nil, err
+		}
+		f, err := p.expr()
+		if err != nil {
+			return nil, err
+		}
+		n.kids = append(n.kids, f)
+		if err := p.expect(p.punct(")")); err != nil {
+			return nil, err
+		}
+	}
+	return n, nil
 }
 
 // exists is EXISTS (SELECT 1 FROM "t" [AS "a"] WHERE …), after its word.

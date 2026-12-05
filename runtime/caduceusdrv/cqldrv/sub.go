@@ -361,3 +361,45 @@ func (p *Pool) cross(ctx context.Context, st *stmt, t *table, args []any, now st
 	}
 	return out, nil
 }
+
+// bindGroup numbers an aggregation's aggregate calls, among its outputs and
+// in its HAVING, and binds its ORDER BY to the outputs it names.
+func bindGroup(st *stmt) error {
+	var err error
+	for _, n := range append(append([]*node{}, st.outs...), st.having) {
+		walk(n, func(x *node) {
+			if x.op != opAgg || err != nil {
+				return
+			}
+			for _, k := range x.kids {
+				walk(k, func(y *node) {
+					if y.op == opAgg {
+						err = errors.New("cqldrv: an aggregate inside an aggregate")
+					}
+				})
+			}
+			x.col = len(st.aggs)
+			st.aggs = append(st.aggs, x)
+		})
+	}
+	for _, o := range st.order {
+		walk(o, func(x *node) {
+			switch {
+			case err != nil:
+			case x.op == opAgg, x.op == opExists:
+				err = errors.New("cqldrv: an aggregation is ordered by its outputs' names")
+			case x.op == opIdent:
+				x.col = -1
+				for i, name := range st.outNames {
+					if name == x.text {
+						x.col, x.arg = i, 0
+					}
+				}
+				if x.col < 0 {
+					err = errors.New("cqldrv: the aggregation has no output " + x.text + " to order by")
+				}
+			}
+		})
+	}
+	return err
+}
