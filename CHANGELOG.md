@@ -75,13 +75,15 @@ each as a lightweight transaction conditioned on what was read.
 `compile/cqlddl` writes the CQL tables and records each table's NOT NULL
 columns, defaults, unique and foreign keys, `CHECK` constraints and
 generated columns in `_storm_schema`, and the driver holds every write to
-them, `ON DELETE` included. The adapter's contract and a
+them, `ON DELETE` included. Relations, fetch plans, many-to-many loads,
+`ChildTop` and the `Has…` predicates and probes run too: an EXISTS is
+answered by the driver from one read of the related table. The adapter's contract and a
 generated package's reads and writes pass against Cassandra 5.0 and ScyllaDB
 2025.1, held there by a new CI job (`scripts/check/cassandra.sh`).
 
-- **Not generated yet, refused by name:** joins, relations and fetch plans,
-  aggregates, unions, recursion, projections, arcs, row locks, upserts and
-  `RETURNING`, and a `CHECK` or generated column using a cast or a function
+- **Not generated yet, refused by name:** declared joins, aggregates, unions,
+  a self-reference's recursive read, projections, arcs, row locks, upserts
+  and `RETURNING`, and a `CHECK` or generated column using a cast or a function
   the driver does not evaluate. They are being added in stages.
 - **Limits:** a scan costs the rows the server filter lets through; a
   statement over several rows is atomic per row, not as a whole; unique and

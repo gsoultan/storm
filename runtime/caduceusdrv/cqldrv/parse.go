@@ -324,6 +324,11 @@ func (p *parser) selectStmt() (*stmt, error) {
 		if st.limit, err = p.primary(); err != nil {
 			return nil, err
 		}
+		if p.word("PER") {
+			if st.per, err = p.ident(); err != nil {
+				return nil, err
+			}
+		}
 	}
 	if p.word("OFFSET") {
 		if st.offset, err = p.primary(); err != nil {
@@ -556,7 +561,7 @@ var reserved = map[string]bool{
 	"AND": true, "OR": true, "NOT": true, "IS": true, "IN": true, "LIKE": true, "ILIKE": true,
 	"BETWEEN": true, "WHEN": true, "THEN": true, "ELSE": true, "END": true, "SELECT": true, "FROM": true,
 	"WHERE": true, "ORDER": true, "BY": true, "LIMIT": true, "OFFSET": true, "SET": true, "VALUES": true,
-	"ASC": true, "DESC": true, "NULLS": true,
+	"ASC": true, "DESC": true, "NULLS": true, "PER": true, "AS": true,
 }
 
 func isCmp(s string) bool {
@@ -640,12 +645,12 @@ func (p *parser) primary() (*node, error) {
 		name := p.text()
 		p.i++
 		if p.punct(".") {
-			// A qualified name: the table is the statement's own.
+			// A qualified name: name is the table or its alias.
 			col, err := p.ident()
 			if err != nil {
 				return nil, err
 			}
-			name = col
+			return &node{op: opIdent, text: col, lit: name, col: -1}, nil
 		}
 		return &node{op: opIdent, text: name, col: -1}, nil
 	case tPunct:
@@ -685,6 +690,8 @@ func (p *parser) primary() (*node, error) {
 			return &node{op: opLit, lit: int64(0)}, nil
 		case "CASE":
 			return p.caseExpr()
+		case "EXISTS":
+			return p.exists()
 		}
 		if !p.punct("(") {
 			if reserved[w] {
@@ -712,6 +719,35 @@ func (p *parser) primary() (*node, error) {
 		return n, p.expect(p.punct(")"))
 	}
 	return nil, p.unexpected()
+}
+
+// exists is EXISTS (SELECT 1 FROM "t" [AS "a"] WHERE …), after its word.
+func (p *parser) exists() (*node, error) {
+	if err := p.expect(p.punct("(") && p.word("SELECT") && p.is(tNum, "1")); err != nil {
+		return nil, err
+	}
+	p.i++
+	if err := p.expect(p.word("FROM")); err != nil {
+		return nil, err
+	}
+	t, err := p.ident()
+	if err != nil {
+		return nil, err
+	}
+	n := &node{op: opExists, text: t, lit: ""}
+	if p.word("AS") {
+		a, err := p.ident()
+		if err != nil {
+			return nil, err
+		}
+		n.lit = a
+	}
+	w, err := p.whereClause()
+	if err != nil {
+		return nil, err
+	}
+	n.kids = []*node{w}
+	return n, p.expect(p.punct(")"))
 }
 
 func (p *parser) caseExpr() (*node, error) {

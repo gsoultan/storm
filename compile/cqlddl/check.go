@@ -28,9 +28,11 @@ import (
 // A CHECK or a generated column is accepted when cqldrv can evaluate its
 // expression (see Expr), and refused naming what it cannot.
 //
+// Relations, fetch plans, child Top-N reads and the EXISTS predicates and
+// probes they bring are run by cqldrv over the tables they name.
+//
 // Not generated yet, each refused naming the construct: joins, unions,
-// aggregates, fetch plans, relations and the predicates they bring, arcs,
-// recursion, a unique key over an expression or with a WHERE of the model's
+// aggregates, arcs, a self-reference (its recursive read), a unique key over an expression or with a WHERE of the model's
 // own, ON UPDATE actions, row locks and the claim, counter steps and
 // INSERT … SELECT.
 func Check(s *schema.Schema) error {
@@ -51,16 +53,20 @@ func Check(s *schema.Schema) error {
 	for _, t := range s.Tables {
 		for what, used := range map[string]bool{
 			"a join": len(t.Joins) > 0, "an aggregate": len(t.Aggregates) > 0,
-			"a fetch plan": len(t.Plans) > 0, "a relation": len(t.Relations) > 0,
 			"a polymorphic reference": len(t.Arcs) > 0 || len(t.AnyRefs) > 0,
 			"a projection":            len(t.Projections) > 0,
 			"Takes":                   t.Takes,
-			"Tallies":                 t.Tallies, "InsertSelect": len(t.InsertSelects) > 0, "a probe": len(t.Probes) > 0,
-			"a full-text match": len(t.Matches) > 0, "Lockable": t.Lockable, "Turns": t.Turns != "",
+			"Tallies":                 t.Tallies, "InsertSelect": len(t.InsertSelects) > 0,
+			"Lockable": t.Lockable, "Turns": t.Turns != "",
 			"a shard key": t.ShardKey != "",
 		} {
 			if used {
 				later(t, what)
+			}
+		}
+		for _, rel := range t.Relations {
+			if rel.Target == t.Name && !rel.ToMany && rel.Column != "" {
+				later(t, "the self-reference "+rel.Field+" (its recursive read)")
 			}
 		}
 		for _, c := range t.Columns {

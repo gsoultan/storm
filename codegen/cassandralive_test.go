@@ -28,19 +28,22 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/gsoultan/storm/v2"
 	"github.com/gsoultan/storm/v2/codegen"
 	"github.com/gsoultan/storm/v2/compile/cqlddl"
+	"github.com/gsoultan/storm/v2/schema"
 )
 
 const cqlDSNVar = "STORM_CQL_DSN"
 
-func TestGeneratedPackageRunsAgainstCassandra(t *testing.T) {
-	if os.Getenv(cqlDSNVar) == "" {
-		t.Skip(cqlDSNVar + " unset")
-	}
-	sweepGenerated(t, "cqlgen")
-	s := cqlModel()
+// cqlGenerate generates s for Cassandra under internal/<base>, writes src
+// (with IMPORTPATH, PKG and its DDL filled in) as its live test, runs it, and
+// requires every named test to pass.
+func cqlGenerate(t *testing.T, s *schema.Schema, prefix, pkgs, src string, mustPass []string) {
+	t.Helper()
+	sweepGenerated(t, prefix)
 	stmts, err := cqlddl.Statements(s)
 	if err != nil {
 		t.Fatal(err)
@@ -49,7 +52,7 @@ func TestGeneratedPackageRunsAgainstCassandra(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	base := "cqlgen" + strconv.Itoa(os.Getpid())
+	base := prefix + strconv.Itoa(os.Getpid())
 	dir := filepath.Join(root, "internal", base)
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	files, err := codegen.Package(s, codegen.PackageOptions{
@@ -72,15 +75,23 @@ func TestGeneratedPackageRunsAgainstCassandra(t *testing.T) {
 	for _, st := range stmts {
 		ddl.WriteString("\t" + strconv.Quote(st) + ",\n")
 	}
-	src := strings.ReplaceAll(cqlLiveSrc, "IMPORTPATH", "github.com/gsoultan/storm/v2/internal/"+base)
+	src = strings.ReplaceAll(cqlMain+src, "IMPORTPATH", "github.com/gsoultan/storm/v2/internal/"+base)
 	src = strings.ReplaceAll(src, "PKG", base)
 	src = strings.Replace(src, "\t// DDL\n", ddl.String(), 1)
+	var imp strings.Builder
+	for _, p := range strings.Fields(pkgs) {
+		imp.WriteString("\t\"github.com/gsoultan/storm/v2/internal/" + base + "/" + p + "\"\n")
+	}
+	if strings.Contains(src, base+".") {
+		imp.WriteString("\t\"github.com/gsoultan/storm/v2/internal/" + base + "\"\n")
+	}
+	src = strings.Replace(src, "\t// IMPORTS\n", imp.String(), 1)
 	if err := os.WriteFile(filepath.Join(dir, "live_test.go"), []byte(src), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.Command("go", "test", "-count=1", "-v", "-timeout", "300s", "./internal/"+base+"/")
-	cmd.Env = append(os.Environ(), "STORM_DSN="+os.Getenv(cqlDSNVar))
 	cmd.Dir = root
+	cmd.Env = append(os.Environ(), "STORM_DSN="+os.Getenv(cqlDSNVar))
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("the generated package does not run against Cassandra:\n%s", out)
@@ -88,7 +99,18 @@ func TestGeneratedPackageRunsAgainstCassandra(t *testing.T) {
 	if testing.Verbose() {
 		t.Logf("%s", out)
 	}
-	for _, name := range []string{
+	for _, name := range mustPass {
+		if !strings.Contains(string(out), "--- PASS: "+name) {
+			t.Errorf("%s did not run:\n%s", name, out)
+		}
+	}
+}
+
+func TestGeneratedPackageRunsAgainstCassandra(t *testing.T) {
+	if os.Getenv(cqlDSNVar) == "" {
+		t.Skip(cqlDSNVar + " unset")
+	}
+	cqlGenerate(t, cqlModel(), "cqlgen", "author post", cqlLiveSrc, []string{
 		"TestKeyedAndScannedReads",
 		"TestPredicatesAreFinishedClientSide",
 		"TestOrderingAndPaging",
@@ -98,14 +120,10 @@ func TestGeneratedPackageRunsAgainstCassandra(t *testing.T) {
 		"TestUniqueAndForeignKeyRules",
 		"TestDeleteCascades",
 		"TestChecksAndGeneratedColumns",
-	} {
-		if !strings.Contains(string(out), "--- PASS: "+name) {
-			t.Errorf("%s did not run:\n%s", name, out)
-		}
-	}
+	})
 }
 
-const cqlLiveSrc = `package PKG_test
+const cqlMain = `package PKG_test
 
 import (
 	"context"
@@ -119,9 +137,14 @@ import (
 	"github.com/gsoultan/caduceus/cassandra"
 	"github.com/gsoultan/storm/v2/runtime"
 	"github.com/gsoultan/storm/v2/runtime/caduceusdrv/cqldrv"
+	// IMPORTS
+)
 
-	"IMPORTPATH/author"
-	"IMPORTPATH/post"
+var (
+	_ = errors.Is
+	_ = time.Now
+	_ = runtime.ErrNoRow
+	_ = strconv.Itoa
 )
 
 var ddl = []string{
@@ -165,6 +188,9 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
+`
+
+const cqlLiveSrc = `
 var ctx = context.Background()
 
 func newAuthor(t *testing.T, email string) author.Row {
@@ -438,6 +464,209 @@ func TestChecksAndGeneratedColumns(t *testing.T) {
 	n.SetAt(t0)
 	if _, err := n.Insert(ctx, ex); !errors.Is(err, runtime.ErrCheckViolation) {
 		t.Errorf("an insert failing a CHECK: %v", err)
+	}
+}
+`
+
+// The relation model a Cassandra package runs: a has-many with soft delete on
+// the child, its inverse, a many-to-many, a fetch plan, and the EXISTS
+// predicates, probes and per-parent limits they bring.
+type cqAuthor struct {
+	storm.Model
+	Name  string
+	Posts []cqPost
+	Likes []cqTag
+}
+
+func (a *cqAuthor) Plans(p *storm.Plans) { p.Named("Feed").With(&a.Posts) }
+
+type cqPost struct {
+	storm.Model
+	Title     string
+	Views     int64
+	DeletedAt *time.Time
+	Author    cqAuthor
+}
+
+func (p *cqPost) Schema(t *storm.Table) { t.SoftDelete(&p.DeletedAt) }
+
+type cqTag struct {
+	storm.Model
+	Label   string
+	Authors []cqAuthor
+}
+
+func TestGeneratedRelationsRunAgainstCassandra(t *testing.T) {
+	if os.Getenv(cqlDSNVar) == "" {
+		t.Skip(cqlDSNVar + " unset")
+	}
+	s, err := storm.Build(&cqAuthor{}, &cqPost{}, &cqTag{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cqlGenerate(t, s, "cqlrel", "cqauthor cqpost cqtag cqauthorcqtag", cqlRelSrc, []string{
+		"TestPlansLoadChildren",
+		"TestChildTopKeepsNPerParent",
+		"TestManyToManyLoadsThroughTheLinkTable",
+		"TestExistsPredicates",
+		"TestProbesFilterOnTheChild",
+	})
+}
+
+const cqlRelSrc = `
+var ctx = context.Background()
+
+type fixture struct {
+	ann, bob, cy cqauthor.Row
+	posts        map[string]cqpost.Row
+}
+
+
+func seed(t *testing.T) *fixture {
+	t.Helper()
+	f := &fixture{posts: map[string]cqpost.Row{}}
+	author := func(name string) cqauthor.Row {
+		n := cqauthor.Create()
+		n.SetName(name)
+		r, err := n.Insert(ctx, ex)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	sfx := strconv.FormatInt(time.Now().UnixNano(), 36)
+	f.ann, f.bob, f.cy = author("ann"+sfx), author("bob"+sfx), author("cy"+sfx)
+	post := func(a cqauthor.Row, title string, views int64) {
+		n := cqpost.Create()
+		n.SetAuthorID(a.ID)
+		n.SetTitle(title)
+		n.SetViews(views)
+		r, err := n.Insert(ctx, ex)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.posts[title] = r
+	}
+	post(f.ann, "a1", 5)
+	post(f.ann, "a2", 9)
+	post(f.ann, "a3", 7)
+	post(f.bob, "b1", 1)
+	post(f.cy, "c1", 3)
+	for _, gone := range []string{"a3", "c1"} {
+		if err := cqpost.Delete(ctx, ex, f.posts[gone].ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return f
+}
+
+func mine(f *fixture) cqauthor.Query {
+	return cqauthor.New().IDIn(f.ann.ID, f.bob.ID, f.cy.ID).Order(cqauthor.Name.Asc())
+}
+
+func titles(rs []cqpost.Row) string {
+	var b []byte
+	for _, r := range rs {
+		b = append(b, r.Title...)
+		b = append(b, ' ')
+	}
+	return string(b)
+}
+
+func TestPlansLoadChildren(t *testing.T) {
+	f := seed(t)
+	rows, err := PKG.CqAuthorWithPosts().Where(cqauthor.ID.In(f.ann.ID, f.bob.ID, f.cy.ID)).
+		Order(cqauthor.Name.Asc()).ChildOrder(cqpost.Title.Asc()).All(ctx, ex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 3 || titles(rows[0].Posts) != "a1 a2 " || titles(rows[1].Posts) != "b1 " || len(rows[2].Posts) != 0 {
+		t.Fatalf("the plan: %+v", rows)
+	}
+	feed, err := PKG.CqAuthorFeed().Where(cqauthor.ID.Eq(f.ann.ID)).All(ctx, ex)
+	if err != nil || len(feed) != 1 || len(feed[0].Posts) != 2 {
+		t.Fatalf("the named plan: %+v %v", feed, err)
+	}
+	back, err := PKG.CqPostWithAuthor().Where(cqpost.ID.Eq(f.posts["b1"].ID)).All(ctx, ex)
+	if err != nil || len(back) != 1 || back[0].Author.ID != f.bob.ID {
+		t.Fatalf("the inverse: %+v %v", back, err)
+	}
+}
+
+func TestChildTopKeepsNPerParent(t *testing.T) {
+	f := seed(t)
+	rows, err := PKG.CqAuthorWithPosts().Where(cqauthor.ID.In(f.ann.ID, f.bob.ID)).Order(cqauthor.Name.Asc()).
+		ChildOrder(cqpost.Views.Desc(), cqpost.ID.Asc()).ChildTop(1).All(ctx, ex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 || titles(rows[0].Posts) != "a2 " || titles(rows[1].Posts) != "b1 " {
+		t.Fatalf("ChildTop(1): %+v", rows)
+	}
+}
+
+func TestManyToManyLoadsThroughTheLinkTable(t *testing.T) {
+	f := seed(t)
+	tag := func(label string) cqtag.Row {
+		n := cqtag.Create()
+		n.SetLabel(label)
+		r, err := n.Insert(ctx, ex)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	x, y := tag("x"), tag("y")
+	for _, l := range []cqauthorcqtag.Row{{CqAuthorID: f.ann.ID, CqTagID: x.ID}, {CqAuthorID: f.ann.ID, CqTagID: y.ID},
+		{CqAuthorID: f.bob.ID, CqTagID: y.ID}} {
+		if err := cqauthorcqtag.Insert(ctx, ex, &l); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := PKG.CqAuthorWithLikes().Where(cqauthor.ID.In(f.ann.ID, f.bob.ID, f.cy.ID)).
+		Order(cqauthor.Name.Asc()).ChildOrder(cqtag.Label.Asc()).All(ctx, ex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 3 || len(rows[0].Likes) != 2 || rows[0].Likes[0].Label != "x" || len(rows[1].Likes) != 1 || len(rows[2].Likes) != 0 {
+		t.Fatalf("many-to-many: %+v", rows)
+	}
+	back, err := PKG.CqTagWithAuthors().Where(cqtag.ID.Eq(y.ID)).All(ctx, ex)
+	if err != nil || len(back) != 1 || len(back[0].Authors) != 2 {
+		t.Fatalf("the other direction: %+v %v", back, err)
+	}
+}
+
+func TestExistsPredicates(t *testing.T) {
+	f := seed(t)
+	has, err := mine(f).Where(cqauthor.HasPosts()).All(ctx, ex, nil)
+	if err != nil || len(has) != 2 || has[0].ID != f.ann.ID || has[1].ID != f.bob.ID {
+		t.Fatalf("HasPosts: %+v %v", has, err)
+	}
+	// cy's only post is soft-deleted, so cy has none.
+	none, err := mine(f).Where(cqauthor.HasNoPosts()).All(ctx, ex, nil)
+	if err != nil || len(none) != 1 || none[0].ID != f.cy.ID {
+		t.Fatalf("HasNoPosts: %+v %v", none, err)
+	}
+	n, err := mine(f).Any(cqauthor.HasNoPosts(), cqauthor.Name.Eq(f.bob.Name)).Count(ctx, ex)
+	if err != nil || n != 2 {
+		t.Fatalf("an EXISTS under Any: %d %v", n, err)
+	}
+}
+
+func TestProbesFilterOnTheChild(t *testing.T) {
+	f := seed(t)
+	rows, err := PKG.CqAuthorHavingPosts(mine(f), cqpost.Views.Gt(8)).All(ctx, ex)
+	if err != nil || len(rows) != 1 || rows[0].ID != f.ann.ID {
+		t.Fatalf("Having: %+v %v", rows, err)
+	}
+	rows, err = PKG.CqAuthorNotHavingPosts(mine(f), cqpost.Views.Gt(8)).All(ctx, ex)
+	if err != nil || len(rows) != 2 || rows[0].ID != f.bob.ID || rows[1].ID != f.cy.ID {
+		t.Fatalf("NotHaving: %+v %v", rows, err)
+	}
+	n, err := PKG.CqAuthorHavingPosts(mine(f), cqpost.Views.Lt(6)).AndNotHaving(cqpost.Views.Gt(8)).Count(ctx, ex)
+	if err != nil || n != 1 {
+		t.Fatalf("Having and NotHaving: %d %v", n, err)
 	}
 }
 `

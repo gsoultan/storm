@@ -394,3 +394,55 @@ func TestChecksAndGeneratedColumnsAgainstCassandra(t *testing.T) {
 		t.Errorf("a refused write changed the table: %v", rows)
 	}
 }
+
+func TestRelationsAgainstCassandra(t *testing.T) {
+	p, _ := livePool(t)
+	ctx := context.Background()
+	for i, e := range []string{"r1@x", "r2@x", "r3@x"} {
+		exec(t, p, insParent, k(byte(i+1)), e, int64(i+1), false)
+	}
+	for i, parent := range []byte{1, 1, 2} {
+		exec(t, p, `INSERT INTO "a_kids" ("id", "parent") VALUES (?1, ?2)`, k(byte(10+i)), k(parent))
+	}
+	const has = `EXISTS (SELECT 1 FROM "a_kids" AS "_storm_e" WHERE "_storm_e"."parent" = "a_parents"."id")`
+	ids := func(rows [][]any) []byte {
+		var out []byte
+		for _, r := range rows {
+			out = append(out, r[0].([]byte)[15])
+		}
+		return out
+	}
+	q := `SELECT "id" FROM "a_parents" WHERE `
+	if got := ids(all(t, p, q+has+` ORDER BY "id"`)); string(got) != "\x01\x02" {
+		t.Errorf("EXISTS: %v", got)
+	}
+	if got := ids(all(t, p, q+"NOT "+has)); string(got) != "\x03" {
+		t.Errorf("NOT EXISTS: %v", got)
+	}
+	// A filter on the child, and one on the parent written inside.
+	withKid := `EXISTS (SELECT 1 FROM "a_kids" AS "_storm_e" WHERE "_storm_e"."parent" = "a_parents"."id" AND "_storm_e"."id" = ?1 AND "a_parents"."n" > 0)`
+	if got := ids(all(t, p, q+withKid, k(12))); string(got) != "\x02" {
+		t.Errorf("EXISTS with filters: %v", got)
+	}
+	if n := exec(t, p, `UPDATE "a_parents" SET "ok" = TRUE WHERE `+has); n != 2 {
+		t.Errorf("an UPDATE over EXISTS wrote %d rows", n)
+	}
+	if got := all(t, p, `SELECT count(*) FROM "a_parents" WHERE "ok" = TRUE`); got[0][0] != int64(2) {
+		t.Errorf("after the UPDATE: %v", got)
+	}
+	// At most one child per parent, the first by id.
+	top := `SELECT "id" FROM "a_kids" WHERE "parent" IN ?1 ORDER BY "id" DESC LIMIT ?2 PER "parent"`
+	if got := ids(all(t, p, top, []any{k(1), k(2)}, int64(1))); string(got) != "\x0c\x0b" {
+		t.Errorf("LIMIT PER: %v", got)
+	}
+	for _, bad := range []string{
+		q + `EXISTS (SELECT 1 FROM "nope" WHERE "x" = 1)`,
+		q + `EXISTS (SELECT 1 FROM "a_kids" AS "e" WHERE "f"."id" = 1)`,
+		q + `EXISTS (SELECT 1 FROM "a_kids" WHERE EXISTS (SELECT 1 FROM "a_kids" WHERE "id" = 1))`,
+		`SELECT "id" FROM "a_kids" WHERE "parent" IN ?1 ORDER BY "id" LIMIT ?2 PER "nope"`,
+	} {
+		if _, err := p.Query(ctx, bad, []any{[]any{}, int64(1)}); err == nil {
+			t.Errorf("ran %s", bad)
+		}
+	}
+}

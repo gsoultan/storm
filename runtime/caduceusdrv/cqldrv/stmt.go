@@ -24,6 +24,9 @@ type stmt struct {
 	nulls  []bool
 	limit  *node
 	offset *node
+	// per is the column a LIMIT counts within (`LIMIT n PER "c"`): at most
+	// n rows for each of its values, or "".
+	per string
 	// rows are an INSERT's VALUES; sets an UPDATE's assigned values, one per
 	// column of cols.
 	rows [][]*node

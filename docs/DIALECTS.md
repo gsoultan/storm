@@ -219,6 +219,8 @@ database is involved.
 | Update, delete | **read, then one lightweight transaction per row** | Each row is written by key, conditioned on still holding what was read in every column the statement reads or writes; a row changed in between is read again and written if it still matches. Each row is atomic; a statement over several rows is not |
 | Unique and foreign keys, NOT NULL, defaults, `ON DELETE` | **enforced by the driver** | A unique value is looked up before a row takes it, a parent before a row points at it, and a delete performs each referencing key's `ON DELETE`. The check and the write are not locked together, so two writers racing for one unique value can both win |
 | `CHECK`, generated columns | **evaluated by the driver** | On every insert and update, before the write: a generated column is computed from the row, and a CHECK that is FALSE is `runtime.ErrCheckViolation` (NULL passes, as in SQL). The expression may use comparisons, `IN`, `LIKE`, `BETWEEN`, `IS NULL`, `CASE`, arithmetic, `\|\|` and `lower`, `upper`, `trim`, `length`, `char_length`, `abs`, `coalesce`; anything else (a cast, another function) is refused by `storm portable`. An update conditions its write on the columns those expressions read, so a concurrent change to one of them is read again |
+| Relations and fetch plans | **yes** | Plans, has-many, its inverse and many-to-many load as on every target: one keyed or `IN` read per level. `ChildTop` reads the children of every parent in one scan and keeps the first n of each (`LIMIT n PER` the key) in the driver |
+| `Has…`/`HasNo…`, probes | **an EXISTS the driver answers** | The related table is read once per statement, filtered by what the EXISTS says about it alone, and grouped by the key it is correlated on; each row is then a lookup. The read costs a scan of the related table |
 | Versioned update | **yes** | A stale version is `runtime.ErrStaleWrite` |
 | Transactions | **a unit of work** | `StartTx` runs its writes as they come; `Rollback` after a write returns `cqldrv.ErrNoRollback` |
 | `RETURNING`, upsert, row locks | **not generated** | A lightweight transaction applies or does not; it names no conflict target and returns nothing |
@@ -227,13 +229,13 @@ database is involved.
 ### Cassandra: what is not generated yet
 
 `storm portable cassandra` and `storm generate -dialect cassandra` refuse each
-of these by name, until the stage that adds it: joins, relations and fetch
-plans, aggregates and grouping, unions, recursion, projections, arcs and
-polymorphic references, a `CHECK` or generated column whose expression the
+of these by name, until the stage that adds it: declared joins, aggregates
+and grouping, unions, a self-reference (its recursive read), projections,
+arcs and polymorphic references, a `CHECK` or generated column whose expression the
 driver cannot evaluate, a unique key
 over an expression or with a WHERE of its own, `ON UPDATE` actions,
-`ON DELETE SET DEFAULT`, deferrable keys, row locks, `Takes`, `Tallies`,
-`InsertSelect`, probes and full-text matches.
+`ON DELETE SET DEFAULT`, deferrable keys, row locks, `Takes`, `Tallies` and
+`InsertSelect`.
 
 ### Cassandra: what works today
 

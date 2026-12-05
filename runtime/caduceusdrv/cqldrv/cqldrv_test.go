@@ -10,6 +10,7 @@ package cqldrv
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -71,6 +72,10 @@ func TestParseTheStatementsCompileCQLWrites(t *testing.T) {
 		`SELECT "a" FROM "users" WHERE bare bare`, `SELECT "a" FROM "users" WHERE ?0 = 1`,
 		`SELECT "a" FROM "users" WHERE "a" BETWEEN 1 OR 2`, `SELECT "a" FROM "users" WHERE "a" BETWEEN OR`,
 		`SELECT "a" FROM "users" WHERE "a" BETWEEN 1 AND OR`,
+		`SELECT "a" FROM "users" WHERE EXISTS (SELECT 2 FROM "t")`, `SELECT "a" FROM "users" WHERE EXISTS (SELECT 1 "t")`,
+		`SELECT "a" FROM "users" WHERE EXISTS (SELECT 1 FROM 't')`, `SELECT "a" FROM "users" WHERE EXISTS (SELECT 1 FROM "t" AS)`,
+		`SELECT "a" FROM "users" WHERE EXISTS (SELECT 1 FROM "t" WHERE)`, `SELECT "a" FROM "users" WHERE EXISTS (SELECT 1 FROM "t"`,
+		`SELECT "a" FROM "users" LIMIT ?1 PER`, `SELECT "a" FROM "users" WHERE EXISTS SELECT`,
 	} {
 		if _, err := parse(bad); err == nil {
 			t.Errorf("accepted %s", bad)
@@ -407,5 +412,74 @@ func TestChecksAndGeneratedColumns(t *testing.T) {
 		if _, err := newTable("x", 0, spec); err == nil {
 			t.Errorf("accepted %v", spec)
 		}
+	}
+}
+
+func TestExistsBindsAcrossScopes(t *testing.T) {
+	u := users()
+	posts, err := newTable("posts", 1, map[string]any{
+		"cols": []any{map[string]any{"name": "id", "kind": "uuid"}, map[string]any{"name": "author", "kind": "uuid"}},
+		"pk":   []any{"id"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	look := func(n string) (*table, error) {
+		if n == "posts" {
+			return posts, nil
+		}
+		return nil, errors.New("no " + n)
+	}
+	st, err := parse(`SELECT "id" FROM "users" WHERE EXISTS (SELECT 1 FROM "posts" AS "e" WHERE "e"."author" = "users"."id" AND "id" = ?1) AND NOT EXISTS (SELECT 1 FROM "posts" WHERE "posts"."author" = "users"."id")`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bindIn(st.where, []*table{u}, []string{""}, look); err != nil {
+		t.Fatal(err)
+	}
+	var depths []int
+	walk(st.where, func(n *node) {
+		if n.op == opIdent {
+			depths = append(depths, n.arg)
+		}
+	})
+	if fmt.Sprint(depths) != "[0 1 0 0 1]" {
+		t.Errorf("scopes: %v", depths)
+	}
+	for _, bad := range []string{
+		`SELECT "id" FROM "users" WHERE EXISTS (SELECT 1 FROM "nope" WHERE "id" = 1)`,
+		`SELECT "id" FROM "users" WHERE EXISTS (SELECT 1 FROM "posts" AS "e" WHERE "posts"."id" = 1)`,
+		`SELECT "id" FROM "users" WHERE EXISTS (SELECT 1 FROM "posts" WHERE "nope" = 1)`,
+		`SELECT "id" FROM "users" WHERE EXISTS (SELECT 1 FROM "posts" WHERE EXISTS (SELECT 1 FROM "posts" WHERE "id" = 1))`,
+	} {
+		st, err := parse(bad)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := bindIn(st.where, []*table{u}, []string{""}, look); err == nil {
+			t.Errorf("bound %s", bad)
+		}
+	}
+	if err := bindCols(st.where, u); err == nil {
+		t.Error("an EXISTS bound where none can be read")
+	}
+	// A NULL outer key matches nothing; a group's rest is evaluated per row.
+	s := &sub{outer: []int{0}, groups: map[string][][]any{keyID([]any{int64(1)}): {{int64(5)}}}}
+	if v, _ := s.match([]any{nil}, env{}); v != int64(0) {
+		t.Error(v)
+	}
+	if v, _ := s.match([]any{int64(1)}, env{}); v != int64(1) {
+		t.Error(v)
+	}
+	s.rest = &node{op: opBinary, text: ">", kids: []*node{{op: opIdent, col: 0}, {op: opLit, lit: int64(6)}}}
+	if v, _ := s.match([]any{int64(1)}, env{}); v != int64(0) {
+		t.Error(v)
+	}
+	s.rest = &node{op: opCall, text: "NOPE"}
+	if _, err := s.match([]any{int64(1)}, env{}); err == nil {
+		t.Error("a broken rest")
+	}
+	if _, err := eval(&node{op: opExists}, env{}); err == nil {
+		t.Error("an EXISTS evaluated unread")
 	}
 }

@@ -28,11 +28,59 @@ import (
 // []byte (a uuid is its 16 bytes). A list parameter is a []any of those. A
 // predicate is SQL's three-valued logic: 1, 0, or nil for unknown.
 
+// node is one expression of a parsed statement: a WHERE, an assignment's
+// value, an ORDER BY term or a default.
+type node struct {
+	op   opcode
+	text string // an identifier's or a function's name, or a binary operator
+	lit  any    // a literal's value, as values are held here; an identifier's qualifier
+	arg  int    // a parameter's number, from 1; an identifier's scope, 0 its own row, 1 the outer
+	col  int    // an identifier's column index, set when bound to a table
+	tab  *table // an EXISTS's table, set when bound
+	not  bool   // NOT IN, NOT LIKE, IS NOT NULL
+	kids []*node
+}
+
+type opcode uint8
+
+const (
+	opLit opcode = iota
+	opParam
+	opIdent
+	opCall
+	opAnd
+	opOr
+	opNot
+	opNeg
+	opBinary // = <> < <= > >= + - * / ||
+	opLike   // kids[0] LIKE kids[1]; text is "LIKE" or "ILIKE"
+	opIsNull
+	opIn // kids[0] IN kids[1]: a parameter holding a list, or a tuple
+	opTuple
+	opCase // kids: when, then, when, then, …, [else]; text "else" when it has one
+	opStar
+	// opExists is EXISTS (SELECT 1 FROM text AS lit WHERE kids[0]), one
+	// table correlated with the row it is evaluated against.
+	opExists
+)
+
+// walk calls f on n and every node below it.
+func walk(n *node, f func(*node)) {
+	if n == nil {
+		return
+	}
+	f(n)
+	for _, k := range n.kids {
+		walk(k, f)
+	}
+}
+
 var errEval = errors.New("cqldrv: an expression cqldrv cannot evaluate")
 
 // env is what an expression is evaluated against: the row, the statement's
-// arguments, and the statement's instant, the one now() every row sees.
-type env [3]any
+// arguments, the statement's instant (the one now() every row sees), the outer
+// row of a correlated EXISTS, and the EXISTS read for the statement, by node.
+type env [5]any
 
 func mkEnv(row, args []any, now string) env { return env{row, args, now} }
 
@@ -48,10 +96,20 @@ func eval(n *node, e env) (any, error) {
 		}
 		return args[n.arg-1], nil
 	case opIdent:
+		if n.arg == 1 {
+			row, _ = e[3].([]any)
+		}
 		if n.col < 0 || n.col >= len(row) {
 			return nil, errors.New("cqldrv: no column " + n.text)
 		}
 		return row[n.col], nil
+	case opExists:
+		subs, _ := e[4].(map[*node]*sub)
+		s := subs[n]
+		if s == nil {
+			return nil, errors.New("cqldrv: an EXISTS was not read before it was evaluated")
+		}
+		return s.match(row, e)
 	case opAnd, opOr:
 		l, err := eval(n.kids[0], e)
 		if err != nil {

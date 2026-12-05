@@ -92,3 +92,24 @@ func TestWrites(t *testing.T) {
 		t.Error("locks")
 	}
 }
+
+func TestRelations(t *testing.T) {
+	const live = cql.Live(`"gone" IS NULL`)
+	head := `EXISTS (SELECT 1 FROM "posts" AS "_storm_e" WHERE "_storm_e"."author_id" = "authors"."id"`
+	for got, want := range map[string]string{
+		cql.ExistsFrag("posts", "author_id", "authors", "id", ""):      head + ")",
+		cql.ExistsFrag("posts", "author_id", "authors", "id", live):    head + ` AND "gone" IS NULL)`,
+		cql.NotExistsFrag("posts", "author_id", "authors", "id", ""):   "NOT " + head + ")",
+		cql.ExistsOpen("posts", "author_id", "authors", "id", ""):      head,
+		cql.NotExistsOpen("posts", "author_id", "authors", "id", live): "NOT " + head + ` AND "gone" IS NULL`,
+		cql.NotExistsOnOpen("posts", []string{"a", "b"}, "authors", []string{"x", "y"}, ""): `NOT EXISTS (SELECT 1 FROM "posts" AS "_storm_e" WHERE ` +
+			`"_storm_e"."a" = "authors"."x" AND "_storm_e"."b" = "authors"."y"`,
+		cql.TopN("posts", []string{"id", "title"}, "author_id", live): `SELECT "id", "title" FROM "posts" WHERE "author_id" IN ?1 AND "gone" IS NULL` +
+			"\x00order\x00" + ` LIMIT ?2 PER "author_id"`,
+		cql.TopN("posts", []string{"id"}, "author_id", ""): `SELECT "id" FROM "posts" WHERE "author_id" IN ?1` + "\x00order\x00" + ` LIMIT ?2 PER "author_id"`,
+	} {
+		if got != want {
+			t.Errorf("got\n%q\nwant\n%q", got, want)
+		}
+	}
+}

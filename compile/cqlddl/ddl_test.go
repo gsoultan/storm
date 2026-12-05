@@ -89,7 +89,8 @@ func TestRefusals(t *testing.T) {
 			Columns: []*schema.Column{id,
 				{Name: "g", Type: schema.Type{Name: schema.TypeInt4}, Generated: "d::int"},
 				{Name: "d", Type: schema.Type{Name: schema.TypeInt4}, Default: "random()"}},
-			Joins: []*schema.Join{{Name: "j"}},
+			Joins:     []*schema.Join{{Name: "j"}},
+			Relations: []*schema.Relation{{Field: "Parent", Target: "t", Column: "id"}, {Field: "Kids", Target: "t", ToMany: true}},
 			Checks: []*schema.Check{
 				{Name: "ck_ok", Expr: `g BETWEEN 1 AND 2 AND lower("d") IS NOT NULL OR CASE WHEN d > 0 THEN TRUE ELSE FALSE END`},
 				{Name: "ck_fn", Expr: "random () > 0"}, {Name: "ck_col", Expr: "nope > 0"},
@@ -116,7 +117,7 @@ func TestRefusals(t *testing.T) {
 		t.Errorf("an evaluable check, or an arc's, was refused:\n%v", err)
 	}
 	for _, want := range []string{
-		"a union", "a join is not", "Takes", "Lockable", "t.g's generated expression: a cast",
+		"a union", "a join is not", "Takes", "the self-reference Parent", "Lockable", "t.g's generated expression: a cast",
 		"check ck_fn: the function random", "check ck_col: no column nope", "check ck_op: the operator ~",
 		"check ck_q: no column nope", "check ck_open: an unterminated quote",
 		"default random()", "unique key uq over an expression", "unique index ix_w with a WHERE",

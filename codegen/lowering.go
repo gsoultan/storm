@@ -1351,6 +1351,31 @@ func cassandraLowering() lowering {
 		Placeholder:     cql.Placeholder,
 		PlaceholderExpr: "runtime.SQLitePlaceholder",
 
+		TopNWindow: func(t string, cols []string, key, _, l string) string {
+			return cql.TopN(t, cols, key, cql.Live(l))
+		},
+		TopNLateral: func(t string, cols []string, key, _, l string) string {
+			return cql.TopN(t, cols, key, cql.Live(l))
+		},
+		ExistsFrag: func(ct, fk, pt, pk, l string) string {
+			return cql.ExistsFrag(ct, fk, pt, pk, cql.Live(l))
+		},
+		NotExistsFrag: func(ct, fk, pt, pk, l string) string {
+			return cql.NotExistsFrag(ct, fk, pt, pk, cql.Live(l))
+		},
+		ExistsOpen: func(ct, fk, pt, pk, l string) string {
+			return cql.ExistsOpen(ct, fk, pt, pk, cql.Live(l))
+		},
+		NotExistsOpen: func(ct, fk, pt, pk, l string) string {
+			return cql.NotExistsOpen(ct, fk, pt, pk, cql.Live(l))
+		},
+		ExistsOnOpen: func(ct string, cc []string, pt string, pc []string, l string) string {
+			return cql.ExistsOnOpen(ct, cc, pt, pc, cql.Live(l))
+		},
+		NotExistsOnOpen: func(ct string, cc []string, pt string, pc []string, l string) string {
+			return cql.NotExistsOnOpen(ct, cc, pt, pc, cql.Live(l))
+		},
+
 		upsertSkipped: "Cassandra's conflict handling names no target: a lightweight transaction only applies or does not",
 		noReturning:   true,
 	}

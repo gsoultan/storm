@@ -497,6 +497,8 @@ func lite(a any) any {
 		return list(&x)
 	case [][16]byte:
 		return list(&x)
+	case []any:
+		return list(&x)
 	}
 	return a
 }

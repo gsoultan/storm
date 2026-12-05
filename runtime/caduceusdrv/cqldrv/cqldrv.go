@@ -122,9 +122,15 @@ func (p *Pool) bound(ctx context.Context, q string) (*stmt, *table, error) {
 		return nil, nil, err
 	}
 	st = parsed.clone()
+	look := func(name string) (*table, error) { return p.table(ctx, name) }
 	for _, n := range st.nodes() {
-		if err := bindCols(n, t); err != nil {
+		if err := bindIn(n, []*table{t}, []string{""}, look); err != nil {
 			return nil, nil, err
+		}
+	}
+	if st.per != "" {
+		if _, ok := t.index[st.per]; !ok {
+			return nil, nil, errors.New("cqldrv: " + t.name + " has no column " + st.per)
 		}
 	}
 	for _, c := range st.cols {

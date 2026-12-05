@@ -8,8 +8,9 @@
 # foreign keys compile/cqlddl recorded held on every write. Proven by running:
 #
 #   1. the adapter's own contract (runtime/caduceusdrv/cqldrv live_test.go);
-#   2. a generated package's reads and writes, end to end
-#      (codegen cassandralive_test.go).
+#   2. generated packages end to end (codegen cassandralive_test.go): a
+#      table's reads and writes, and a relation model's plans, many-to-many
+#      loads, per-parent limits, EXISTS predicates and probes.
 #
 #   docker run -d -p 9042:9042 cassandra:5.0
 #   STORM_CQL_DSN='cassandra://localhost:9042' scripts/check/cassandra.sh
@@ -39,7 +40,7 @@ if ! go test -count=1 -v \
 fi
 
 echo "== a generated package runs its reads and writes over Cassandra =="
-if ! go test -count=1 -v -run 'TestGeneratedPackageRunsAgainstCassandra$' ./codegen/ >>"$out" 2>&1; then
+if ! go test -count=1 -v -run 'TestGenerated(PackageRuns|RelationsRun)AgainstCassandra$' ./codegen/ >>"$out" 2>&1; then
   echo "  the generated package failed:"
   grep -E "(--- FAIL|_test\.go:[0-9]+:)" "$out" | head -40 | sed 's/^/    /'
   fail=1
@@ -47,8 +48,8 @@ fi
 
 # COUNT the passes, do not trust the word ok: every test here skips without
 # a DSN, and a skip prints ok too.
-want=4
-got=$(grep -cE '^--- PASS: (TestTheAdapterAgainstCassandra|TestAPoolNeedsTheCatalogueAgainstCassandra|TestChecksAndGeneratedColumnsAgainstCassandra|TestGeneratedPackageRunsAgainstCassandra) ' "$out")
+want=6
+got=$(grep -cE '^--- PASS: (TestTheAdapterAgainstCassandra|TestAPoolNeedsTheCatalogueAgainstCassandra|TestChecksAndGeneratedColumnsAgainstCassandra|TestRelationsAgainstCassandra|TestGeneratedPackageRunsAgainstCassandra|TestGeneratedRelationsRunAgainstCassandra) ' "$out")
 if [ "$got" -ne "$want" ]; then
   echo "  $got of $want Cassandra suites passed — a suite that skipped proved nothing"
   fail=1

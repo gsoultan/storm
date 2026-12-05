@@ -37,21 +37,7 @@ func violation(kind error, t *table, name string) error {
 }
 
 // bindCols sets every identifier's column index from t.
-func bindCols(n *node, t *table) error {
-	var err error
-	walk(n, func(x *node) {
-		if x.op != opIdent || err != nil {
-			return
-		}
-		i, ok := t.index[x.text]
-		if !ok {
-			err = errors.New("cqldrv: " + t.name + " has no column " + x.text)
-			return
-		}
-		x.col = i
-	})
-	return err
-}
+func bindCols(n *node, t *table) error { return bindIn(n, []*table{t}, []string{""}, nil) }
 
 // conjuncts flattens the top-level ANDs of a WHERE.
 func conjuncts(n *node, out []*node) []*node {
@@ -180,6 +166,10 @@ func keyID(k []any) string {
 // sets equal to one value. Every row is then held to the whole WHERE here.
 func (p *Pool) fetch(ctx context.Context, t *table, where *node, args []any, now string) ([][]any, error) {
 	keys, keyed, eq := plan(t, where, args)
+	subs, err := p.subs(ctx, where, args, now)
+	if err != nil {
+		return nil, err
+	}
 	var out [][]any
 	keep := func(vals []any) error {
 		row := make([]any, len(vals))
@@ -191,7 +181,7 @@ func (p *Pool) fetch(ctx context.Context, t *table, where *node, args []any, now
 			row[i] = lv
 		}
 		if where != nil {
-			v, err := eval(where, mkEnv(row, args, now))
+			v, err := eval(where, env{row, args, now, nil, subs})
 			if err != nil {
 				return err
 			}
@@ -293,11 +283,17 @@ func (p *Pool) query(ctx context.Context, q string, args []any) (runtime.Rows, e
 			return nil, err
 		}
 	}
-	lo, hi, err := window(st, len(found), args)
-	if err != nil {
-		return nil, err
+	if st.per != "" {
+		if found, err = perLimit(st, t, found, args); err != nil {
+			return nil, err
+		}
+	} else {
+		lo, hi, err := window(st, len(found), args)
+		if err != nil {
+			return nil, err
+		}
+		found = found[lo:hi]
 	}
-	found = found[lo:hi]
 	out := &rows{vals: make([][]any, len(found))}
 	for i, r := range found {
 		if st.sel == selOne {
@@ -309,6 +305,25 @@ func (p *Pool) query(ctx context.Context, q string, args []any) (runtime.Rows, e
 			v[j] = r[t.index[c]]
 		}
 		out.vals[i] = v
+	}
+	return out, nil
+}
+
+// perLimit keeps, in order, the first LIMIT rows for each value of st.per.
+func perLimit(st *stmt, t *table, found [][]any, args []any) ([][]any, error) {
+	_, n, err := window(st, int(^uint(0)>>1), args)
+	if err != nil {
+		return nil, err
+	}
+	c := t.index[st.per]
+	seen := map[string]int{}
+	out := found[:0]
+	for _, r := range found {
+		k := keyID([]any{r[c]})
+		if seen[k] < n {
+			seen[k]++
+			out = append(out, r)
+		}
 	}
 	return out, nil
 }
@@ -724,7 +739,11 @@ func (p *Pool) reread(ctx context.Context, t *table, old []any, where *node, arg
 		return nil, err
 	}
 	if where != nil {
-		v, err := eval(where, mkEnv(found[0], args, now))
+		subs, err := p.subs(ctx, where, args, now)
+		if err != nil {
+			return nil, err
+		}
+		v, err := eval(where, env{found[0], args, now, nil, subs})
 		if err != nil || truth(v) != 1 {
 			return nil, err
 		}
