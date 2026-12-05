@@ -18,7 +18,8 @@ import (
 )
 
 // cqlModel is what compile/cqlddl accepts today: keys, uniques, foreign keys,
-// soft delete, a version, a counter, a document and the scalar kinds.
+// soft delete, a version, a counter, a document, a CHECK, a generated column
+// and the scalar kinds.
 func cqlModel() *schema.Schema {
 	uuid := func(n string, nn bool) *schema.Column {
 		return &schema.Column{Name: n, Type: schema.Type{Name: schema.TypeUUID}, NotNull: nn}
@@ -37,7 +38,8 @@ func cqlModel() *schema.Schema {
 			{Name: "meta", Type: schema.Type{Name: schema.TypeJSONB}},
 			{Name: "at", Type: schema.Type{Name: schema.TypeTimestamptz}, NotNull: true, Default: "now()"},
 			{Name: "deleted_at", Type: schema.Type{Name: schema.TypeTimestamptz}},
-		}, ForeignKeys: []*schema.ForeignKey{{Name: "fk_posts_author", Columns: []string{"author_id"},
+			{Name: "title_len", Type: schema.Type{Name: schema.TypeInt4}, Generated: "char_length(title)"},
+		}, Checks: []*schema.Check{{Name: "ck_posts_hits", Expr: "hits >= 0"}}, ForeignKeys: []*schema.ForeignKey{{Name: "fk_posts_author", Columns: []string{"author_id"},
 			RefTable: "authors", RefColumns: []string{"id"}, OnDelete: schema.Cascade}}},
 	}}
 }

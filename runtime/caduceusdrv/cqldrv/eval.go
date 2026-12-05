@@ -499,6 +499,35 @@ func call(n *node, e env) (any, error) {
 			}
 		}
 		return nil, nil
+	case "UPPER", "TRIM":
+		if arg(0) == nil {
+			return nil, nil
+		}
+		if n.text == "TRIM" {
+			return strings.TrimSpace(text(arg(0))), nil
+		}
+		return strings.ToUpper(text(arg(0))), nil
+	case "LENGTH", "CHAR_LENGTH":
+		if arg(0) == nil {
+			return nil, nil
+		}
+		if b, ok := arg(0).([]byte); ok {
+			return int64(len(b)), nil
+		}
+		return int64(utf8.RuneCountInString(text(arg(0)))), nil
+	case "ABS":
+		switch x := arg(0).(type) {
+		case int64:
+			if x < 0 {
+				return -x, nil
+			}
+			return x, nil
+		case float64:
+			return math.Abs(x), nil
+		case nil:
+			return nil, nil
+		}
+		return nil, errors.New("cqldrv: abs of a non-number")
 	case "LOWER":
 		if arg(0) == nil {
 			return nil, nil

@@ -53,6 +53,16 @@ func liveSchema() *schema.Schema {
 			{Name: "parent", Type: uuid}},
 			ForeignKeys: []*schema.ForeignKey{{Name: "fk_a_pins_parent", Columns: []string{"parent"},
 				RefTable: "a_parents", RefColumns: []string{"id"}, OnDelete: schema.Restrict}}},
+		{Name: "a_items", PrimaryKey: []string{"id"}, Columns: []*schema.Column{
+			{Name: "id", Type: schema.Type{Name: schema.TypeInt8}, NotNull: true},
+			{Name: "qty", Type: schema.Type{Name: schema.TypeInt4}, NotNull: true},
+			{Name: "price", Type: schema.Type{Name: schema.TypeInt8}, NotNull: true},
+			{Name: "label", Type: text},
+			{Name: "total", Type: schema.Type{Name: schema.TypeInt8}, Generated: "qty * price"}},
+			Checks: []*schema.Check{
+				{Name: "ck_a_items_qty", Expr: "qty BETWEEN 0 AND 100"},
+				{Name: "ck_a_items_label", Expr: "char_length(label) > 0"},
+			}},
 	}}
 }
 
@@ -347,5 +357,40 @@ func TestAPoolNeedsTheCatalogueAgainstCassandra(t *testing.T) {
 	s := liveSession(t, "storm_e")
 	if _, err := NewPool(context.Background(), s); err == nil {
 		t.Error("a pool opened on a keyspace storm's DDL was never applied to")
+	}
+}
+
+func TestChecksAndGeneratedColumnsAgainstCassandra(t *testing.T) {
+	p, _ := livePool(t)
+	ctx := context.Background()
+	exec(t, p, `INSERT INTO "a_items" ("id", "qty", "price") VALUES (?1, ?2, ?3)`, int64(1), int64(3), int64(5))
+	rows := all(t, p, `SELECT "total" FROM "a_items" WHERE "id" = ?1`, int64(1))
+	if len(rows) != 1 || rows[0][0] != int64(15) {
+		t.Fatalf("the generated column on insert: %v", rows)
+	}
+	exec(t, p, `UPDATE "a_items" SET "qty" = "qty" + ?1 WHERE "id" = ?2`, int64(1), int64(1))
+	rows = all(t, p, `SELECT "qty", "total" FROM "a_items" WHERE "id" = ?1`, int64(1))
+	if rows[0][0] != int64(4) || rows[0][1] != int64(20) {
+		t.Fatalf("the generated column on update: %v", rows)
+	}
+	for _, c := range []struct {
+		q    string
+		args []any
+		name string
+	}{
+		{`INSERT INTO "a_items" ("id", "qty", "price") VALUES (?1, ?2, ?3)`, []any{int64(2), int64(-1), int64(1)}, "ck_a_items_qty"},
+		{`INSERT INTO "a_items" ("id", "qty", "price", "label") VALUES (?1, ?2, ?3, ?4)`,
+			[]any{int64(2), int64(1), int64(1), ""}, "ck_a_items_label"},
+		{`UPDATE "a_items" SET "qty" = ?1 WHERE "id" = ?2`, []any{int64(101), int64(1)}, "ck_a_items_qty"},
+	} {
+		_, err := p.Exec(ctx, c.q, c.args)
+		var ce *runtime.ConstraintError
+		if !errors.Is(err, runtime.ErrCheckViolation) || !errors.As(err, &ce) || ce.Constraint != c.name {
+			t.Errorf("%s: %v, want %s", c.q, err, c.name)
+		}
+	}
+	rows = all(t, p, `SELECT "id", "qty", "total" FROM "a_items"`)
+	if len(rows) != 1 || rows[0][1] != int64(4) || rows[0][2] != int64(20) {
+		t.Errorf("a refused write changed the table: %v", rows)
 	}
 }

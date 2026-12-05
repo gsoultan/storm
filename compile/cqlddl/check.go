@@ -25,11 +25,14 @@ import (
 // type SQLite cannot hold — an array, a range, a numeric wider than fifteen
 // digits — is refused for the reason compile/liteddl gives.
 //
+// A CHECK or a generated column is accepted when cqldrv can evaluate its
+// expression (see Expr), and refused naming what it cannot.
+//
 // Not generated yet, each refused naming the construct: joins, unions,
 // aggregates, fetch plans, relations and the predicates they bring, arcs,
-// recursion, CHECK constraints, generated columns, a unique key over an
-// expression or with a WHERE of the model's own, ON UPDATE actions, row locks
-// and the claim, counter steps and INSERT … SELECT.
+// recursion, a unique key over an expression or with a WHERE of the model's
+// own, ON UPDATE actions, row locks and the claim, counter steps and
+// INSERT … SELECT.
 func Check(s *schema.Schema) error {
 	var problems []string
 	if err := liteddl.Check(s); err != nil {
@@ -50,9 +53,9 @@ func Check(s *schema.Schema) error {
 			"a join": len(t.Joins) > 0, "an aggregate": len(t.Aggregates) > 0,
 			"a fetch plan": len(t.Plans) > 0, "a relation": len(t.Relations) > 0,
 			"a polymorphic reference": len(t.Arcs) > 0 || len(t.AnyRefs) > 0,
-			"a projection":            len(t.Projections) > 0, "a CHECK constraint": len(t.Checks) > 0,
-			"Takes":   t.Takes,
-			"Tallies": t.Tallies, "InsertSelect": len(t.InsertSelects) > 0, "a probe": len(t.Probes) > 0,
+			"a projection":            len(t.Projections) > 0,
+			"Takes":                   t.Takes,
+			"Tallies":                 t.Tallies, "InsertSelect": len(t.InsertSelects) > 0, "a probe": len(t.Probes) > 0,
 			"a full-text match": len(t.Matches) > 0, "Lockable": t.Lockable, "Turns": t.Turns != "",
 			"a shard key": t.ShardKey != "",
 		} {
@@ -62,10 +65,20 @@ func Check(s *schema.Schema) error {
 		}
 		for _, c := range t.Columns {
 			if c.Generated != "" {
-				later(t, "generated column "+c.Name)
+				if err := Expr(t, c.Generated); err != nil {
+					problems = append(problems, "  "+at(c.Pos)+t.Name+"."+c.Name+"'s generated expression: "+err.Error())
+				}
 			}
 			if _, ok := Default(c); !ok {
 				problems = append(problems, "  "+at(c.Pos)+errDefault(t, c).Error())
+			}
+		}
+		for _, c := range t.Checks {
+			if len(c.Arc) > 0 {
+				continue
+			}
+			if err := Expr(t, c.Expr); err != nil {
+				problems = append(problems, "  "+at(t.Pos)+t.Name+"'s check "+c.Name+": "+err.Error())
 			}
 		}
 		for _, u := range t.Uniques {

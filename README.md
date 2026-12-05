@@ -155,9 +155,9 @@ each statement as CQL through caduceus: a read that names the whole primary
 key reads those partitions, any other read is a scan filtered at the server
 and finished on the client, and every insert, update and delete is a
 lightweight transaction. Unique and foreign keys, defaults and `ON DELETE`
-are held by the driver from the rules `storm ddl -dialect cassandra` records.
-Joins, aggregates, unions and `CHECK` are refused by name for now; they are
-being added in stages.
+are held by the driver from the rules `storm ddl -dialect cassandra` records,
+and so are `CHECK` constraints and generated columns. Joins, aggregates and
+unions are refused by name for now; they are being added in stages.
 [docs/DIALECTS.md](docs/DIALECTS.md#cassandra-and-scylladb-run-native-cql)
 says what works and what each read costs.
 

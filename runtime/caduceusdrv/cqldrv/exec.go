@@ -458,6 +458,12 @@ func (p *Pool) insert(ctx context.Context, t *table, row []any, set []bool, now 
 		}
 		row[i] = v
 	}
+	if err := t.derive(row, now); err != nil {
+		return err
+	}
+	if err := t.holds(row, now); err != nil {
+		return err
+	}
 	if err := p.check(ctx, t, row, nil); err != nil {
 		return err
 	}
@@ -638,6 +644,16 @@ func (p *Pool) updateRow(ctx context.Context, t *table, st *stmt, args []any, no
 				return false, err
 			}
 			row[t.index[c]] = v
+		}
+		if err := t.derive(row, now); err != nil {
+			return false, err
+		}
+		if err := t.holds(row, now); err != nil {
+			return false, err
+		}
+		t.deps(row, old, watched)
+		for _, k := range t.pk {
+			delete(watched, k)
 		}
 		for _, k := range t.pk {
 			if !same(row[k], old[k]) {

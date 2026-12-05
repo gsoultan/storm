@@ -99,7 +99,8 @@ func Create(s *schema.Schema) (string, error) {
 
 // Spec is t's rules as cqldrv reads them, a JSON object with sorted keys:
 //
-//	cols     [{name, kind, notnull, default}]  default is a cql expression
+//	cols     [{name, kind, notnull, default, gen}]  default and gen are expressions
+//	checks   [{name, expr}]
 //	pk       [column]
 //	uniques  [{name, cols, live, nnd}]          live: the soft-delete column
 //	fks      [{name, cols, ref, refcols, del}]  del: the ON DELETE action
@@ -110,7 +111,14 @@ func Spec(t *schema.Table) (string, error) {
 		if !ok {
 			return "", errDefault(t, c)
 		}
-		cols[i] = map[string]any{"name": c.Name, "kind": Kind(c), "notnull": c.NotNull || isKey(t, c.Name), "default": d}
+		cols[i] = map[string]any{"name": c.Name, "kind": Kind(c), "notnull": c.NotNull || isKey(t, c.Name), "default": d,
+			"gen": c.Generated}
+	}
+	checks := []any{}
+	for _, c := range t.Checks {
+		if len(c.Arc) == 0 {
+			checks = append(checks, map[string]any{"name": c.Name, "expr": c.Expr})
+		}
 	}
 	uniques := []any{}
 	for _, u := range t.Uniques {
@@ -132,7 +140,7 @@ func Spec(t *schema.Table) (string, error) {
 		fks = append(fks, map[string]any{"name": fk.Name, "cols": fk.Columns, "ref": fk.RefTable,
 			"refcols": fk.RefColumns, "del": action(fk.OnDelete)})
 	}
-	b, err := json.Marshal(map[string]any{"cols": cols, "pk": t.PrimaryKey, "uniques": uniques, "fks": fks})
+	b, err := json.Marshal(map[string]any{"cols": cols, "checks": checks, "pk": t.PrimaryKey, "uniques": uniques, "fks": fks})
 	return string(b), err
 }
 

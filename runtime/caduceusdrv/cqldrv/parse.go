@@ -22,6 +22,7 @@ type parser struct {
 	src   string
 	kinds []tokKind
 	texts []string
+	raws  []string // as written: a bare word's case
 	i     int
 }
 
@@ -139,6 +140,7 @@ func (p *parser) lex() error {
 				j++
 			}
 			p.push(tWord, strings.ToUpper(s[i:j]))
+			p.raws[len(p.raws)-1] = s[i:j]
 			i = j
 		default:
 			n := 1
@@ -177,6 +179,7 @@ func quoted(s string, i int, q byte) (int, string, error) {
 func (p *parser) push(k tokKind, text string) {
 	p.kinds = append(p.kinds, k)
 	p.texts = append(p.texts, text)
+	p.raws = append(p.raws, text)
 }
 
 func (p *parser) kind() tokKind { return p.kinds[p.i] }
@@ -515,6 +518,26 @@ func (p *parser) comparison() (*node, error) {
 			return nil, err
 		}
 		return &node{op: opLike, text: kw, not: not, kids: []*node{l, r}}, nil
+	case p.word("BETWEEN"):
+		lo, err := p.additive()
+		if err != nil {
+			return nil, err
+		}
+		if err := p.expect(p.word("AND")); err != nil {
+			return nil, err
+		}
+		hi, err := p.additive()
+		if err != nil {
+			return nil, err
+		}
+		n := &node{op: opAnd, kids: []*node{
+			{op: opBinary, text: ">=", kids: []*node{l, lo}},
+			{op: opBinary, text: "<=", kids: []*node{l, hi}},
+		}}
+		if not {
+			n = &node{op: opNot, kids: []*node{n}}
+		}
+		return n, nil
 	case p.word("IN"):
 		r, err := p.primary()
 		if err != nil {
@@ -526,6 +549,14 @@ func (p *parser) comparison() (*node, error) {
 		return nil, p.unexpected()
 	}
 	return l, nil
+}
+
+// reserved are the words that are never a bare column name.
+var reserved = map[string]bool{
+	"AND": true, "OR": true, "NOT": true, "IS": true, "IN": true, "LIKE": true, "ILIKE": true,
+	"BETWEEN": true, "WHEN": true, "THEN": true, "ELSE": true, "END": true, "SELECT": true, "FROM": true,
+	"WHERE": true, "ORDER": true, "BY": true, "LIMIT": true, "OFFSET": true, "SET": true, "VALUES": true,
+	"ASC": true, "DESC": true, "NULLS": true,
 }
 
 func isCmp(s string) bool {
@@ -656,7 +687,13 @@ func (p *parser) primary() (*node, error) {
 			return p.caseExpr()
 		}
 		if !p.punct("(") {
-			return nil, errors.New("unexpected " + strconv.Quote(w))
+			if reserved[w] {
+				return nil, errors.New("unexpected " + strconv.Quote(w))
+			}
+			// A bare name is a column, folded to lower case as PostgreSQL
+			// folds it: a model's CHECK and generated expressions are
+			// written that way.
+			return &node{op: opIdent, text: strings.ToLower(p.raws[p.i-1]), col: -1}, nil
 		}
 		n := &node{op: opCall, text: w}
 		if p.punct(")") {

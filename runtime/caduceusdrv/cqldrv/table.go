@@ -31,10 +31,14 @@ type table struct {
 	kinds   []string
 	notnull []bool
 	defs    []*node // nil where a column has no default
-	index   map[string]int
-	pk      []int
-	uniques []*key
-	fks     []*key
+	gens    []*node // nil where a column is not generated
+	// checks are the CHECK constraints, named by checkNames.
+	checks     []*node
+	checkNames []string
+	index      map[string]int
+	pk         []int
+	uniques    []*key
+	fks        []*key
 	// refs are the foreign keys of every table that reference this one.
 	refs []*key
 }
@@ -99,15 +103,37 @@ func newTable(name string, ord int, m map[string]any) (*table, error) {
 		k, _ := cm["kind"].(string)
 		nn, _ := cm["notnull"].(bool)
 		d, _ := cm["default"].(string)
-		var def *node
-		if d != "" {
-			var err error
-			if def, err = parseExpr(d); err != nil {
-				return nil, err
-			}
+		g, _ := cm["gen"].(string)
+		def, err := optExpr(d)
+		if err != nil {
+			return nil, err
 		}
-		t.cols, t.kinds, t.notnull, t.defs = append(t.cols, n), append(t.kinds, k), append(t.notnull, nn), append(t.defs, def)
+		gen, err := optExpr(g)
+		if err != nil {
+			return nil, err
+		}
+		t.cols, t.kinds, t.notnull = append(t.cols, n), append(t.kinds, k), append(t.notnull, nn)
+		t.defs, t.gens = append(t.defs, def), append(t.gens, gen)
 		t.index[n] = i
+	}
+	cks, _ := m["checks"].([]any)
+	for _, c := range cks {
+		cm, _ := c.(map[string]any)
+		n, _ := cm["name"].(string)
+		e, _ := cm["expr"].(string)
+		x, err := parseExpr(e)
+		if err != nil {
+			return nil, errors.New(err.Error() + " (" + name + "'s check " + n + ")")
+		}
+		t.checks, t.checkNames = append(t.checks, x), append(t.checkNames, n)
+	}
+	for _, x := range append(append([]*node(nil), t.gens...), t.checks...) {
+		if x == nil {
+			continue
+		}
+		if err := bindCols(x, t); err != nil {
+			return nil, err
+		}
 	}
 	for _, k := range strs(m["pk"]) {
 		i, ok := t.index[k]
@@ -120,6 +146,67 @@ func newTable(name string, ord int, m map[string]any) (*table, error) {
 		return nil, errors.New("cqldrv: " + name + " has no primary key")
 	}
 	return t, nil
+}
+
+// optExpr parses src, or is nil for "".
+func optExpr(src string) (*node, error) {
+	if src == "" {
+		return nil, nil
+	}
+	return parseExpr(src)
+}
+
+// derive computes row's generated columns.
+func (t *table) derive(row []any, now string) error {
+	for i, g := range t.gens {
+		if g == nil {
+			continue
+		}
+		v, err := eval(g, mkEnv(row, nil, now))
+		if err != nil {
+			return errors.New(err.Error() + " (" + t.name + "." + t.cols[i] + ")")
+		}
+		row[i] = v
+	}
+	return nil
+}
+
+// holds reports the first CHECK row fails: FALSE fails, NULL passes.
+func (t *table) holds(row []any, now string) error {
+	for i, c := range t.checks {
+		v, err := eval(c, mkEnv(row, nil, now))
+		if err != nil {
+			return errors.New(err.Error() + " (" + t.name + "'s check " + t.checkNames[i] + ")")
+		}
+		if truth(v) == 0 {
+			return violation(runtime.ErrCheckViolation, t, t.checkNames[i])
+		}
+	}
+	return nil
+}
+
+// deps adds to watched every column a generated column or CHECK reads when
+// it reads a column row changed from old: a concurrent change to one of
+// them would make the derived value or the passed check stale.
+func (t *table) deps(row, old []any, watched map[int]bool) {
+	for _, x := range append(append([]*node(nil), t.gens...), t.checks...) {
+		if x == nil {
+			continue
+		}
+		var reads []int
+		touched := false
+		walk(x, func(n *node) {
+			if n.op == opIdent {
+				reads = append(reads, n.col)
+				touched = touched || !same(row[n.col], old[n.col])
+			}
+		})
+		if touched {
+			for _, c := range reads {
+				watched[c] = true
+			}
+		}
+	}
 }
 
 func (t *table) colsOf(names []string) ([]int, error) {

@@ -68,7 +68,9 @@ func TestParseTheStatementsCompileCQLWrites(t *testing.T) {
 		`DROP TABLE "users"`, `SELECT "a" FROM "users" WHERE "a" = ?`, `SELECT "a" FROM "users" WHERE 'x`,
 		`SELECT "a" FROM "users" WHERE "a" NOT = 1`, `UPDATE "users" SET "a" = CASE END`,
 		`SELECT "a" FROM "users" WHERE "a" = 1 extra`, `SELECT "a" FROM "users" ORDER BY "a" NULLS MAYBE`,
-		`SELECT "a" FROM "users" WHERE bare`, `SELECT "a" FROM "users" WHERE ?0 = 1`,
+		`SELECT "a" FROM "users" WHERE bare bare`, `SELECT "a" FROM "users" WHERE ?0 = 1`,
+		`SELECT "a" FROM "users" WHERE "a" BETWEEN 1 OR 2`, `SELECT "a" FROM "users" WHERE "a" BETWEEN OR`,
+		`SELECT "a" FROM "users" WHERE "a" BETWEEN 1 AND OR`,
 	} {
 		if _, err := parse(bad); err == nil {
 			t.Errorf("accepted %s", bad)
@@ -131,6 +133,11 @@ func TestEvaluation(t *testing.T) {
 		`"id" = ?7`: int64(1), `"id" < 'a'`: int64(1), `TRUE`: int64(1), `FALSE OR NULL`: nil,
 		`'abc' < 'abd'`: int64(1), `0.5 < 1`: int64(1), `'1.5' > 1`: int64(1), `'x' > 1`: int64(1),
 		`1 <= 1 AND 2 >= 1 AND 1 < 2`: int64(1),
+		`length("email") = 9`:         int64(1), `char_length('héllo') = 5`: int64(1), `length("id") = 1`: int64(1),
+		`upper("email") = 'ADA@X.ORG'`: int64(1), `trim(' x ') = 'x'`: int64(1), `abs(-"score") = 7`: int64(1),
+		`abs(-1.5) = 1.5`: int64(1), `abs("at") IS NULL`: int64(1), `upper("at") IS NULL`: int64(1),
+		`length("at") IS NULL`: int64(1), `score BETWEEN 1 AND 7`: int64(1), `Score NOT BETWEEN 8 AND 9`: int64(1),
+		`"score" BETWEEN 8 AND 9`: int64(0), `abs(score) = 7`: int64(1),
 	} {
 		got := run(t, expr, row, []any{[]any{"t", "zz"}, []any{"%a%", nil}, []any{int64(1), int64(7)},
 			[]any{int64(1), nil}, int64(7), nil, []byte{1}})
@@ -138,7 +145,7 @@ func TestEvaluation(t *testing.T) {
 			t.Errorf("%s = %v, want %v", expr, got, want)
 		}
 	}
-	for _, bad := range []string{`"email" + 1 = 1`, `"score" / 0 = 1`, `"score" / 0.0 = 1`, `nope('x')`,
+	for _, bad := range []string{`"email" + 1 = 1`, `abs("email") = 1`, `"score" / 0 = 1`, `"score" / 0.0 = 1`, `nope('x')`,
 		`json_contains("email", '1')`, `"score" = ?9`} {
 		st := mustParse(t, `SELECT "id" FROM "users" WHERE `+bad, users())
 		if _, err := eval(st.where, mkEnv(row, nil, "")); err == nil {
@@ -331,5 +338,74 @@ func TestCatalogueSpec(t *testing.T) {
 	}
 	if !strings.Contains(parent.selectAll()+parent.byKey(), `FROM "users" WHERE "id" = ?`) {
 		t.Error(parent.selectAll())
+	}
+}
+
+func TestChecksAndGeneratedColumns(t *testing.T) {
+	tb, err := newTable("items", 0, map[string]any{
+		"cols": []any{
+			map[string]any{"name": "id", "kind": "int", "notnull": true},
+			map[string]any{"name": "a", "kind": "int"},
+			map[string]any{"name": "b", "kind": "int"},
+			map[string]any{"name": "s", "kind": "text"},
+			map[string]any{"name": "g", "kind": "int", "gen": "a * 2"},
+			map[string]any{"name": "n", "kind": "int", "gen": "char_length(s)"},
+		},
+		"pk": []any{"id"},
+		"checks": []any{
+			map[string]any{"name": "ck_range", "expr": "a >= 0 AND b BETWEEN 0 AND 10"},
+			map[string]any{"name": "ck_s", "expr": "upper(s) <> 'BAD' AND trim(s) = s"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := []any{int64(1), int64(3), int64(4), "ok", nil, nil}
+	if err := tb.derive(row, ""); err != nil || row[4] != int64(6) || row[5] != int64(2) {
+		t.Fatal(row, err)
+	}
+	if err := tb.holds(row, ""); err != nil {
+		t.Error(err)
+	}
+	for i, bad := range [][]any{
+		{int64(1), int64(-1), int64(4), "ok", nil, nil},
+		{int64(1), int64(1), int64(11), "ok", nil, nil},
+		{int64(1), int64(1), int64(1), "bad", nil, nil},
+		{int64(1), int64(1), int64(1), " ok", nil, nil},
+	} {
+		err := tb.holds(bad, "")
+		var ce *runtime.ConstraintError
+		if !errors.As(err, &ce) || !errors.Is(err, runtime.ErrCheckViolation) {
+			t.Errorf("%d: %v", i, err)
+		}
+	}
+	// NULL passes a CHECK, as in SQL.
+	if err := tb.holds([]any{int64(1), nil, nil, nil, nil, nil}, ""); err != nil {
+		t.Error(err)
+	}
+	watched := map[int]bool{}
+	old := []any{int64(1), int64(3), int64(4), "ok", int64(6), int64(2)}
+	changed := []any{int64(1), int64(5), int64(4), "ok", int64(10), int64(2)}
+	tb.deps(changed, old, watched)
+	if !watched[1] || !watched[2] || watched[3] {
+		t.Error("watched", watched)
+	}
+	bad := &table{name: "x", cols: []string{"a"}, gens: []*node{{op: opCall, text: "NOPE"}},
+		checks: []*node{{op: opCall, text: "NOPE"}}, checkNames: []string{"ck"}}
+	if err := bad.derive([]any{nil}, ""); err == nil {
+		t.Error("an unevaluable generated column")
+	}
+	if err := bad.holds([]any{nil}, ""); err == nil {
+		t.Error("an unevaluable check")
+	}
+	for _, spec := range []map[string]any{
+		{"cols": []any{map[string]any{"name": "a", "kind": "int", "gen": "a +"}}, "pk": []any{"a"}},
+		{"cols": []any{map[string]any{"name": "a", "kind": "int", "gen": "nope + 1"}}, "pk": []any{"a"}},
+		{"cols": []any{map[string]any{"name": "a", "kind": "int"}}, "pk": []any{"a"},
+			"checks": []any{map[string]any{"name": "ck", "expr": "a >"}}},
+	} {
+		if _, err := newTable("x", 0, spec); err == nil {
+			t.Errorf("accepted %v", spec)
+		}
 	}
 }

@@ -218,6 +218,7 @@ database is involved.
 | Insert | **`IF NOT EXISTS`** | A duplicate key is `runtime.ErrUniqueViolation`, not an overwrite |
 | Update, delete | **read, then one lightweight transaction per row** | Each row is written by key, conditioned on still holding what was read in every column the statement reads or writes; a row changed in between is read again and written if it still matches. Each row is atomic; a statement over several rows is not |
 | Unique and foreign keys, NOT NULL, defaults, `ON DELETE` | **enforced by the driver** | A unique value is looked up before a row takes it, a parent before a row points at it, and a delete performs each referencing key's `ON DELETE`. The check and the write are not locked together, so two writers racing for one unique value can both win |
+| `CHECK`, generated columns | **evaluated by the driver** | On every insert and update, before the write: a generated column is computed from the row, and a CHECK that is FALSE is `runtime.ErrCheckViolation` (NULL passes, as in SQL). The expression may use comparisons, `IN`, `LIKE`, `BETWEEN`, `IS NULL`, `CASE`, arithmetic, `\|\|` and `lower`, `upper`, `trim`, `length`, `char_length`, `abs`, `coalesce`; anything else (a cast, another function) is refused by `storm portable`. An update conditions its write on the columns those expressions read, so a concurrent change to one of them is read again |
 | Versioned update | **yes** | A stale version is `runtime.ErrStaleWrite` |
 | Transactions | **a unit of work** | `StartTx` runs its writes as they come; `Rollback` after a write returns `cqldrv.ErrNoRollback` |
 | `RETURNING`, upsert, row locks | **not generated** | A lightweight transaction applies or does not; it names no conflict target and returns nothing |
@@ -228,7 +229,8 @@ database is involved.
 `storm portable cassandra` and `storm generate -dialect cassandra` refuse each
 of these by name, until the stage that adds it: joins, relations and fetch
 plans, aggregates and grouping, unions, recursion, projections, arcs and
-polymorphic references, `CHECK` constraints, generated columns, a unique key
+polymorphic references, a `CHECK` or generated column whose expression the
+driver cannot evaluate, a unique key
 over an expression or with a WHERE of its own, `ON UPDATE` actions,
 `ON DELETE SET DEFAULT`, deferrable keys, row locks, `Takes`, `Tallies`,
 `InsertSelect`, probes and full-text matches.

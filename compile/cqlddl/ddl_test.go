@@ -53,8 +53,8 @@ func TestStatements(t *testing.T) {
 		t.Errorf("got\n%s\nwant\n%s", sts[3], want)
 	}
 	for _, w := range []string{
-		`INSERT INTO "_storm_schema" ("tbl", "ord", "spec") VALUES ('it''s', 1, '{"cols":[{"default":"","kind":"bigint","name":"a","notnull":true},`,
-		`{"default":"","kind":"boolean","name":"ok","notnull":false}`,
+		`INSERT INTO "_storm_schema" ("tbl", "ord", "spec") VALUES ('it''s', 1, '{"checks":[],"cols":[{"default":"","gen":"","kind":"bigint","name":"a","notnull":true},`,
+		`{"default":"","gen":"","kind":"boolean","name":"ok","notnull":false}`,
 		`"fks":[{"cols":["author"],"del":"NO ACTION","name":"fk","ref":"authors","refcols":["id"]}],"pk":["a","b"],"uniques":[]}')`,
 	} {
 		if !strings.Contains(sts[4], w) {
@@ -87,10 +87,15 @@ func TestRefusals(t *testing.T) {
 		Tables: []*schema.Table{{
 			Name: "t", PrimaryKey: []string{"id"}, Takes: true, Lockable: true,
 			Columns: []*schema.Column{id,
-				{Name: "g", Type: schema.Type{Name: schema.TypeInt4}, Generated: "1"},
+				{Name: "g", Type: schema.Type{Name: schema.TypeInt4}, Generated: "d::int"},
 				{Name: "d", Type: schema.Type{Name: schema.TypeInt4}, Default: "random()"}},
-			Joins:   []*schema.Join{{Name: "j"}},
-			Checks:  []*schema.Check{{Name: "ck", Expr: "1 = 1"}},
+			Joins: []*schema.Join{{Name: "j"}},
+			Checks: []*schema.Check{
+				{Name: "ck_ok", Expr: `g BETWEEN 1 AND 2 AND lower("d") IS NOT NULL OR CASE WHEN d > 0 THEN TRUE ELSE FALSE END`},
+				{Name: "ck_fn", Expr: "random () > 0"}, {Name: "ck_col", Expr: "nope > 0"},
+				{Name: "ck_op", Expr: "d ~ 'x'"}, {Name: "ck_q", Expr: `"nope" = 'it''s'`},
+				{Name: "ck_open", Expr: "d = 'x"}, {Name: "arc", Expr: "(a IS NOT NULL)::int = 1", Arc: []string{"a"}},
+			},
 			Uniques: []*schema.Unique{{Name: "uq", Columns: []string{"lower(x)"}}},
 			Indexes: []*schema.Index{
 				{Name: "ix_w", Unique: true, Where: "g > 0", Columns: []schema.IndexColumn{{Name: "g"}}},
@@ -107,8 +112,13 @@ func TestRefusals(t *testing.T) {
 	if err == nil {
 		t.Fatal("accepted")
 	}
+	if strings.Contains(err.Error(), "ck_ok") || strings.Contains(err.Error(), "arc") {
+		t.Errorf("an evaluable check, or an arc's, was refused:\n%v", err)
+	}
 	for _, want := range []string{
-		"a union", "a join is not", "a CHECK constraint", "Takes", "Lockable", "generated column g",
+		"a union", "a join is not", "Takes", "Lockable", "t.g's generated expression: a cast",
+		"check ck_fn: the function random", "check ck_col: no column nope", "check ck_op: the operator ~",
+		"check ck_q: no column nope", "check ck_open: an unterminated quote",
 		"default random()", "unique key uq over an expression", "unique index ix_w with a WHERE",
 		"unique index ix_e over an expression", "fk_d's ON DELETE SET DEFAULT", "fk_u's ON UPDATE action",
 		"deferrable foreign key fk_u",
@@ -131,7 +141,9 @@ func TestSpecRecordsTheRules(t *testing.T) {
 			{Name: "z", Type: schema.Type{Name: schema.TypeText}, Default: "NULL"},
 			{Name: "author", Type: schema.Type{Name: schema.TypeUUID}},
 			{Name: "gone", Type: schema.Type{Name: schema.TypeTimestamptz}},
+			{Name: "n2", Type: schema.Type{Name: schema.TypeInt4}, Generated: "n * 2"},
 		},
+		Checks:  []*schema.Check{{Name: "ck_n", Expr: "n >= 0"}, {Name: "arc", Expr: "x", Arc: []string{"x"}}},
 		Uniques: []*schema.Unique{{Name: "uq_slug", Columns: []string{"slug"}}},
 		Indexes: []*schema.Index{{Name: "ix_live", Unique: true, LiveCol: "gone", NullsNotDistinct: true,
 			Columns: []schema.IndexColumn{{Name: "n"}}}},
@@ -146,8 +158,9 @@ func TestSpecRecordsTheRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		`{"default":"uuid()","kind":"uuid","name":"id","notnull":true}`, `"default":"'x'"`, `"default":"0"`,
-		`"default":"now()"`, `"default":"TRUE"`, `"default":"FALSE"`, `{"default":"","kind":"text","name":"z"`,
+		`{"default":"uuid()","gen":"","kind":"uuid","name":"id","notnull":true}`, `"default":"'x'"`, `"default":"0"`,
+		`"default":"now()"`, `"default":"TRUE"`, `"default":"FALSE"`, `{"default":"","gen":"","kind":"text","name":"z"`,
+		`{"default":"","gen":"n * 2","kind":"int","name":"n2"`, `"checks":[{"expr":"n \u003e= 0","name":"ck_n"}]`,
 		`{"cols":["slug"],"live":"","name":"uq_slug","nnd":false}`,
 		`{"cols":["n"],"live":"gone","name":"ix_live","nnd":true}`,
 		`"del":"CASCADE"`, `"del":"SET NULL"`, `"del":"RESTRICT"`,

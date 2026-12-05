@@ -15,8 +15,8 @@ package codegen_test
 // The model is cqlModel, what compile/cqlddl accepts today, and the test
 // drives every read and write the generated package has for it: keyed and
 // scanned reads, ordering and paging, the JSON and text predicates, inserts,
-// versioned updates, bulk writes, soft delete and restore, and the unique and
-// foreign-key rules cqldrv holds every write to.
+// versioned updates, bulk writes, soft delete and restore, and the unique,
+// foreign-key and CHECK rules and generated column cqldrv holds every write to.
 //
 // Skipped unless STORM_CQL_DSN names a server, e.g.
 // cassandra://localhost:9042. scripts/check/cassandra.sh runs it in CI.
@@ -97,6 +97,7 @@ func TestGeneratedPackageRunsAgainstCassandra(t *testing.T) {
 		"TestSoftDeleteAndRestore",
 		"TestUniqueAndForeignKeyRules",
 		"TestDeleteCascades",
+		"TestChecksAndGeneratedColumns",
 	} {
 		if !strings.Contains(string(out), "--- PASS: "+name) {
 			t.Errorf("%s did not run:\n%s", name, out)
@@ -406,6 +407,37 @@ func TestDeleteCascades(t *testing.T) {
 	n, err := post.New().AuthorIDEq(a.ID).Count(ctx, ex)
 	if err != nil || n != 0 {
 		t.Errorf("posts left after their author: %d %v", n, err)
+	}
+}
+
+func TestChecksAndGeneratedColumns(t *testing.T) {
+	a := newAuthor(t, "checks@x")
+	p := newPost(t, a.ID, "héllo", 0, "", t0)
+	got, _, err := post.New().IDEq(p.ID).One(ctx, ex)
+	if err != nil || got.TitleLen.V != 5 {
+		t.Fatalf("the generated column: %+v %v", got, err)
+	}
+	p.Ver = 1
+	m := post.Mutate(p)
+	m.SetTitle("hi")
+	if err := m.Update(ctx, ex); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, _ = post.New().IDEq(p.ID).One(ctx, ex); got.TitleLen.V != 2 {
+		t.Errorf("the generated column after an update: %+v", got)
+	}
+	m = post.Mutate(got)
+	m.SetHits(-1)
+	if err := m.Update(ctx, ex); !errors.Is(err, runtime.ErrCheckViolation) {
+		t.Errorf("a failing CHECK: %v", err)
+	}
+	n := post.Create()
+	n.SetAuthorID(a.ID)
+	n.SetTitle("neg")
+	n.SetHits(-5)
+	n.SetAt(t0)
+	if _, err := n.Insert(ctx, ex); !errors.Is(err, runtime.ErrCheckViolation) {
+		t.Errorf("an insert failing a CHECK: %v", err)
 	}
 }
 `
