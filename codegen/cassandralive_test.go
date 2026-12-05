@@ -490,6 +490,26 @@ type cqPost struct {
 
 func (p *cqPost) Schema(t *storm.Table) { t.SoftDelete(&p.DeletedAt) }
 
+// Joins declares an inner join to the parent, ordered, and cqAuthor's a left
+// join to the children, so both kinds run.
+func (p *cqPost) Joins(j *storm.Joins) {
+	var a cqAuthor
+	j.Named("WithAuthor").
+		Inner(&a, &p.Author).
+		Take(&p.Title, "Title").
+		Take(&p.Views, "Views").
+		Take(&a.Name, "AuthorName").
+		OrderDesc(&p.Views)
+}
+
+func (a *cqAuthor) Joins(j *storm.Joins) {
+	var p cqPost
+	j.Named("WithTitles").
+		LeftAs("p", &p, j.OnCols("p", "author_id", &a.ID)).
+		Take(&a.Name, "Name").
+		Take(&p.Title, "Title")
+}
+
 type cqTag struct {
 	storm.Model
 	Label   string
@@ -510,6 +530,7 @@ func TestGeneratedRelationsRunAgainstCassandra(t *testing.T) {
 		"TestManyToManyLoadsThroughTheLinkTable",
 		"TestExistsPredicates",
 		"TestProbesFilterOnTheChild",
+		"TestDeclaredJoins",
 	})
 }
 
@@ -667,6 +688,40 @@ func TestProbesFilterOnTheChild(t *testing.T) {
 	n, err := PKG.CqAuthorHavingPosts(mine(f), cqpost.Views.Lt(6)).AndNotHaving(cqpost.Views.Gt(8)).Count(ctx, ex)
 	if err != nil || n != 1 {
 		t.Fatalf("Having and NotHaving: %d %v", n, err)
+	}
+}
+
+func TestDeclaredJoins(t *testing.T) {
+	f := seed(t)
+	// The inner join, in its declared order, with the child's deleted rows
+	// out and a call-site predicate on the driving table.
+	rows, err := cqpost.New().Unordered().Where(cqpost.AuthorID.In(f.ann.ID, f.bob.ID, f.cy.ID)).AllWithAuthor(ctx, ex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 3 || rows[0].Title != "a2" || rows[0].AuthorName != f.ann.Name || rows[2].Title != "b1" ||
+		rows[2].AuthorName != f.bob.Name {
+		t.Fatalf("the inner join: %+v", rows)
+	}
+	rows, err = cqpost.New().Unordered().Where(cqpost.AuthorID.Eq(f.ann.ID)).Limit(1).AllWithAuthor(ctx, ex)
+	if err != nil || len(rows) != 1 || rows[0].Title != "a2" {
+		t.Fatalf("the inner join, limited: %+v %v", rows, err)
+	}
+	// The left join keeps cy, whose only post is deleted, with no title.
+	left, err := cqauthor.New().Unordered().Where(cqauthor.ID.In(f.ann.ID, f.bob.ID, f.cy.ID)).AllWithTitles(ctx, ex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string][]string{}
+	for _, r := range left {
+		title := "-"
+		if r.Title.Valid {
+			title = r.Title.V
+		}
+		byName[r.Name] = append(byName[r.Name], title)
+	}
+	if len(left) != 4 || len(byName[f.ann.Name]) != 2 || byName[f.cy.Name][0] != "-" || byName[f.bob.Name][0] != "b1" {
+		t.Fatalf("the left join: %v", byName)
 	}
 }
 `

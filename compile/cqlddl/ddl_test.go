@@ -25,7 +25,7 @@ func TestStatements(t *testing.T) {
 		Enums: []*schema.Enum{{Name: "mood", Labels: []string{"ok", "sad"}}},
 		Tables: []*schema.Table{
 			{Name: "authors", PrimaryKey: []string{"id"}, Columns: []*schema.Column{
-				col(`id`, schema.TypeUUID, true), col("name", schema.TypeText, true)}},
+				col(`id`, schema.TypeUUID, false), col("name", schema.TypeText, true)}},
 			{Name: `it's`, PrimaryKey: []string{"a", "b"}, Columns: []*schema.Column{
 				col("a", schema.TypeInt8, true), col("b", schema.TypeInt4, true), col("c", schema.TypeInt2, false),
 				col("ok", schema.TypeBool, false), col("p", schema.TypeNumeric, false), col("f", schema.TypeFloat8, false),
@@ -85,11 +85,15 @@ func TestRefusals(t *testing.T) {
 	later := &schema.Schema{
 		Unions: []*schema.Union{{Name: "u"}},
 		Tables: []*schema.Table{{
-			Name: "t", PrimaryKey: []string{"id"}, Takes: true, Lockable: true,
+			Name: "t", Pos: "m.go:3", PrimaryKey: []string{"id"}, Takes: true, Lockable: true,
 			Columns: []*schema.Column{id,
 				{Name: "g", Type: schema.Type{Name: schema.TypeInt4}, Generated: "d::int"},
 				{Name: "d", Type: schema.Type{Name: schema.TypeInt4}, Default: "random()"}},
-			Joins:     []*schema.Join{{Name: "j"}},
+			Joins: []*schema.Join{{Name: "j", CTEs: []schema.CTE{{Alias: "x"}}},
+				{Name: "j2", Select: []schema.JoinCol{{Expr: schema.Expr{Kind: schema.ExprAgg, Fn: "sum"}, As: "S"}}},
+				{Name: "j3", OrderBy: []schema.JoinOrder{{Expr: schema.Expr{Kind: schema.ExprWindow, Fn: "rank"}}}},
+				{Name: "j4", Where: &schema.Cond{Kind: schema.CondCmp, Op: "=", Left: schema.Expr{Kind: schema.ExprField}}},
+				{Name: "ok", Select: []schema.JoinCol{{Expr: schema.Expr{Kind: schema.ExprCol, Col: "id"}, As: "ID"}}}},
 			Relations: []*schema.Relation{{Field: "Parent", Target: "t", Column: "id"}, {Field: "Kids", Target: "t", ToMany: true}},
 			Checks: []*schema.Check{
 				{Name: "ck_ok", Expr: `g BETWEEN 1 AND 2 AND lower("d") IS NOT NULL OR CASE WHEN d > 0 THEN TRUE ELSE FALSE END`},
@@ -113,11 +117,11 @@ func TestRefusals(t *testing.T) {
 	if err == nil {
 		t.Fatal("accepted")
 	}
-	if strings.Contains(err.Error(), "ck_ok") || strings.Contains(err.Error(), "arc") {
+	if strings.Contains(err.Error(), "ck_ok") || strings.Contains(err.Error(), "arc") || strings.Contains(err.Error(), "join ok") {
 		t.Errorf("an evaluable check, or an arc's, was refused:\n%v", err)
 	}
 	for _, want := range []string{
-		"a union", "a join is not", "Takes", "the self-reference Parent", "Lockable", "t.g's generated expression: a cast",
+		"a union", "m.go:3: t: join j: compile/cql: a join over a declared aggregation", "join j2: compile/cql: not run on Cassandra yet: the aggregate sum", "join j3: compile/cql: not run on Cassandra yet: the window function rank", "join j4: compile/cql: not run on Cassandra yet: a JSON field", "Takes", "the self-reference Parent", "Lockable", "t.g's generated expression: a cast",
 		"check ck_fn: the function random", "check ck_col: no column nope", "check ck_op: the operator ~",
 		"check ck_q: no column nope", "check ck_open: an unterminated quote",
 		"default random()", "unique key uq over an expression", "unique index ix_w with a WHERE",

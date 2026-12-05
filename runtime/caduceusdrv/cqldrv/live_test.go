@@ -446,3 +446,52 @@ func TestRelationsAgainstCassandra(t *testing.T) {
 		}
 	}
 }
+
+func TestJoinsAgainstCassandra(t *testing.T) {
+	p, _ := livePool(t)
+	ctx := context.Background()
+	for i, e := range []string{"j1@x", "j2@x", "j3@x"} {
+		exec(t, p, insParent, k(byte(i+1)), e, int64(i+1), false)
+	}
+	for i, parent := range []byte{1, 1, 2} {
+		exec(t, p, `INSERT INTO "a_kids" ("id", "parent") VALUES (?1, ?2)`, k(byte(10+i)), k(parent))
+	}
+	inner := `SELECT "a_kids"."id" AS "kid", "a_parents"."email" AS "email", "a_parents"."n" * 10 AS "n10" ` +
+		`FROM "a_kids" JOIN "a_parents" ON "a_kids"."parent" = "a_parents"."id" WHERE "a_parents"."n" >= ?1 ` +
+		`ORDER BY "a_kids"."id" DESC LIMIT ?2`
+	got := all(t, p, inner, int64(1), int64(10))
+	if len(got) != 3 || got[0][0].([]byte)[15] != 12 || got[0][1] != "j2@x" || got[0][2] != int64(20) {
+		t.Fatalf("an inner join: %v", got)
+	}
+	if got := all(t, p, inner, int64(2), int64(10)); len(got) != 1 {
+		t.Errorf("an inner join's WHERE on the joined table: %v", got)
+	}
+	left := `SELECT "email", "k"."id" FROM "a_parents" LEFT JOIN "a_kids" AS "k" ON "k"."parent" = "a_parents"."id" ` +
+		`ORDER BY "email", "k"."id"`
+	got = all(t, p, left)
+	if len(got) != 4 || got[3][0] != "j3@x" || got[3][1] != nil {
+		t.Fatalf("a left join: %v", got)
+	}
+	n := all(t, p, `SELECT count(*) FROM "a_parents" LEFT JOIN "a_kids" AS "k" ON "k"."parent" = "a_parents"."id" WHERE "k"."id" IS NULL`)
+	if n[0][0] != int64(1) {
+		t.Errorf("a left join's unmatched rows: %v", n)
+	}
+	// An ON with no equality is a nested loop.
+	got = all(t, p, `SELECT "a_parents"."n", "a_kids"."id" FROM "a_parents" JOIN "a_kids" ON "a_parents"."n" > 2`)
+	if len(got) != 3 {
+		t.Errorf("a non-equi join: %v", got)
+	}
+	for _, bad := range []string{
+		`SELECT "id" FROM "a_parents" JOIN "a_kids" ON "a_kids"."parent" = "a_parents"."id"`,
+		`SELECT "x"."id" FROM "a_parents" JOIN "a_kids" ON "a_kids"."parent" = "a_parents"."id"`,
+		`SELECT "a_parents"."nope" FROM "a_parents" JOIN "a_kids" ON "a_kids"."parent" = "a_parents"."id"`,
+		`SELECT "email" FROM "a_parents" JOIN "nope" ON 1 = 1`,
+		`SELECT "email" FROM "a_parents" JOIN "a_kids" ON EXISTS (SELECT 1 FROM "a_kids" WHERE "id" = 1)`,
+		`SELECT "email" FROM "a_parents" LEFT "a_kids" ON 1 = 1`,
+		`SELECT "email" FROM "a_parents" JOIN "a_kids" 1 = 1`,
+	} {
+		if _, err := p.Query(ctx, bad, nil); err == nil {
+			t.Errorf("ran %s", bad)
+		}
+	}
+}

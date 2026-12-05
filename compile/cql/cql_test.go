@@ -10,6 +10,7 @@ package cql_test
 
 import (
 	"errors"
+	"math"
 	"strings"
 	"testing"
 
@@ -111,5 +112,94 @@ func TestRelations(t *testing.T) {
 		if got != want {
 			t.Errorf("got\n%q\nwant\n%q", got, want)
 		}
+	}
+}
+
+func TestJoinsAndExpressions(t *testing.T) {
+	col := func(tbl, c string) schema.Expr { return schema.Expr{Kind: schema.ExprCol, Tbl: tbl, Col: c} }
+	lit := func(l schema.Literal) schema.Expr { return schema.Expr{Kind: schema.ExprLit, Lit: l} }
+	nf := false
+	_ = nf
+	j := &schema.Join{
+		Tables: []schema.JoinTable{
+			{Kind: schema.JoinInner, Table: "authors", Alias: "authors",
+				On: schema.Cond{Kind: schema.CondCmp, Op: "=", Left: col("posts", "author_id"), Right: col("authors", "id")}},
+			{Kind: schema.JoinLeft, Table: "tags", Alias: "t",
+				On: schema.Cond{Kind: schema.CondIsNotNull, Left: col("t", "id")}},
+		},
+		Select: []schema.JoinCol{
+			{Expr: col("posts", "title"), As: "Title"},
+			{Expr: schema.Expr{Kind: schema.ExprFunc, Fn: "lower", Args: []schema.Expr{col("authors", "name")}}, As: "AuthorID"},
+			{Expr: schema.Expr{Kind: schema.ExprBinary, Arith: schema.ArithMul, Args: []schema.Expr{col("", "views"), lit(schema.Literal{Kind: schema.TypeInt4, I: 2})}}, As: "Double"},
+		},
+		Where: &schema.Cond{Kind: schema.CondOr, Args: []schema.Cond{
+			{Kind: schema.CondNot, Args: []schema.Cond{{Kind: schema.CondIsNull, Left: col("", "title")}}},
+			{Kind: schema.CondAnd, Args: []schema.Cond{
+				{Kind: schema.CondCmp, Op: ">", Left: col("", "views"), Right: schema.Expr{Kind: schema.ExprParam, Param: 0}},
+				{Kind: schema.CondCmp, Op: "=", Left: col("", "ok"), Right: lit(schema.Literal{Kind: schema.TypeBool, B: true})},
+				{Kind: schema.CondCmp, Op: "<>", Left: col("", "ok"), Right: lit(schema.Literal{Kind: schema.TypeBool})},
+				{Kind: schema.CondCmp, Op: "=", Left: col("", "s"), Right: lit(schema.Literal{Kind: schema.TypeText, S: "it's"})},
+				{Kind: schema.CondCmp, Op: "<", Left: col("", "f"), Right: lit(schema.Literal{Kind: schema.TypeFloat8, F: 1.5})},
+				{Kind: schema.CondCmp, Op: "<", Left: col("", "at"), Right: lit(schema.Literal{Kind: schema.TypeTimestamptz, S: "2026-01-02T03:04:05+01:00"})},
+			}},
+		}},
+		OrderBy: []schema.JoinOrder{{Expr: col("posts", "views"), Desc: true}, {Expr: col("posts", "id")}},
+	}
+	live := func(tb, al string) cql.Live { return cql.LiveFor(al, map[string]string{"tags": "gone"}[tb]) }
+	sel, err := cql.JoinSelect("posts", j, live)
+	want := `SELECT "posts"."title" AS "title", lower("authors"."name") AS "author_id", ("views" * 2) AS "double" ` +
+		`FROM "posts" JOIN "authors" ON "posts"."author_id" = "authors"."id" LEFT JOIN "tags" AS "t" ON "t"."id" IS NOT NULL AND "t"."gone" IS NULL`
+	if err != nil || sel != want {
+		t.Errorf("got\n%s\nwant\n%s\n%v", sel, want, err)
+	}
+	ctes, s2, count, err := cql.JoinPieces("posts", j, live)
+	if err != nil || ctes != nil || s2 != " "+want || !strings.HasPrefix(count, ` SELECT count(*) FROM "posts" JOIN`) {
+		t.Errorf("pieces: %q %q %v", s2, count, err)
+	}
+	if suf, err := cql.JoinSuffix(j); err != nil || suf != ` ORDER BY "posts"."views" DESC, "posts"."id"` {
+		t.Errorf("suffix: %q %v", suf, err)
+	}
+	w, err := cql.JoinDeclaredWhere(j, `"posts"."gone" IS NULL`)
+	wantW := `((NOT ("title" IS NULL) OR ("views" > ?1 AND "ok" = TRUE AND "ok" <> FALSE AND "s" = 'it''s' AND "f" < 1.5 AND "at" < '2026-01-02T02:04:05.000000000Z'))) AND "posts"."gone" IS NULL`
+	if err != nil || w != wantW {
+		t.Errorf("where:\n%s\n%s\n%v", w, wantW, err)
+	}
+	if w, _ := cql.JoinDeclaredWhere(&schema.Join{}, "x"); w != "x" {
+		t.Error(w)
+	}
+	if w, _ := cql.JoinDeclaredWhere(j, ""); w == "" || strings.HasSuffix(w, "NULL") {
+		t.Error(w)
+	}
+	for name, bad := range map[string]schema.Expr{
+		"the function now":         {Kind: schema.ExprFunc, Fn: "now"},
+		"the aggregate sum":        {Kind: schema.ExprAgg, Fn: "sum"},
+		"the window function rank": {Kind: schema.ExprWindow, Fn: "rank"},
+		"a JSON field":             {Kind: schema.ExprField},
+		"GROUPING":                 {Kind: schema.ExprGrouping},
+		"a * or":                   {Kind: schema.ExprStar},
+		"without two operands":     {Kind: schema.ExprBinary},
+		"an arithmetic operator":   {Kind: schema.ExprBinary, Arith: "pow", Args: []schema.Expr{col("", "a"), col("", "b")}},
+		"a NaN":                    lit(schema.Literal{Kind: schema.TypeFloat8, F: math.NaN()}),
+		"the timestamp literal":    lit(schema.Literal{Kind: schema.TypeTimestamptz, S: "x"}),
+		"a jsonb literal":          lit(schema.Literal{Kind: "jsonb"}),
+	} {
+		if _, err := cql.Expr(bad); err == nil || !strings.Contains(err.Error(), name) || !errors.Is(err, err) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if _, err := cql.Cond(schema.Cond{Kind: 99}); err == nil {
+		t.Error("an unknown predicate")
+	}
+	if _, err := cql.JoinSelect("posts", &schema.Join{CTEs: []schema.CTE{{}}}, nil); !errors.Is(err, cql.ErrJoinCTE) {
+		t.Error(err)
+	}
+	if _, _, _, err := cql.JoinPieces("posts", &schema.Join{CTEs: []schema.CTE{{}}}, nil); !errors.Is(err, cql.ErrJoinCTE) {
+		t.Error(err)
+	}
+	if _, err := cql.JoinSelect("posts", &schema.Join{Tables: []schema.JoinTable{{Alias: "c"}}}, nil); !errors.Is(err, cql.ErrJoinCTE) {
+		t.Error(err)
+	}
+	if _, _, _, err := cql.JoinPieces("posts", &schema.Join{Select: []schema.JoinCol{{Expr: schema.Expr{Kind: schema.ExprAgg}}}}, nil); err == nil {
+		t.Error("a bad output")
 	}
 }

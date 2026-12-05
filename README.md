@@ -157,9 +157,9 @@ and finished on the client, and every insert, update and delete is a
 lightweight transaction. Unique and foreign keys, defaults and `ON DELETE`
 are held by the driver from the rules `storm ddl -dialect cassandra` records,
 and so are `CHECK` constraints and generated columns. Relations, fetch plans
-and the EXISTS predicates run in the driver over the tables they name.
-Declared joins, aggregates and unions are refused by name for now; they are
-being added in stages.
+and the EXISTS predicates run in the driver over the tables they name, and
+so do declared joins, hash-joined by key. Aggregates and unions are refused
+by name for now; they are being added in stages.
 [docs/DIALECTS.md](docs/DIALECTS.md#cassandra-and-scylladb-run-native-cql)
 says what works and what each read costs.
 

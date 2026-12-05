@@ -271,7 +271,12 @@ func (p *Pool) query(ctx context.Context, q string, args []any) (runtime.Rows, e
 	}
 	args = liteArgs(args)
 	now := instant()
-	found, err := p.fetch(ctx, t, st.where, args, now)
+	var found [][]any
+	if st.outs != nil || len(st.jt) > 0 {
+		found, err = p.cross(ctx, st, t, args, now)
+	} else {
+		found, err = p.fetch(ctx, t, st.where, args, now)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -298,6 +303,16 @@ func (p *Pool) query(ctx context.Context, q string, args []any) (runtime.Rows, e
 	for i, r := range found {
 		if st.sel == selOne {
 			out.vals[i] = []any{int64(1)}
+			continue
+		}
+		if st.outs != nil {
+			v := make([]any, len(st.outs))
+			for j, o := range st.outs {
+				if v[j], err = eval(o, mkEnv(r, args, now)); err != nil {
+					return nil, err
+				}
+			}
+			out.vals[i] = v
 			continue
 		}
 		v := make([]any, len(st.cols))

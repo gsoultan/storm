@@ -48,8 +48,8 @@ fi
 
 # COUNT the passes, do not trust the word ok: every test here skips without
 # a DSN, and a skip prints ok too.
-want=6
-got=$(grep -cE '^--- PASS: (TestTheAdapterAgainstCassandra|TestAPoolNeedsTheCatalogueAgainstCassandra|TestChecksAndGeneratedColumnsAgainstCassandra|TestRelationsAgainstCassandra|TestGeneratedPackageRunsAgainstCassandra|TestGeneratedRelationsRunAgainstCassandra) ' "$out")
+want=7
+got=$(grep -cE '^--- PASS: (TestTheAdapterAgainstCassandra|TestAPoolNeedsTheCatalogueAgainstCassandra|TestChecksAndGeneratedColumnsAgainstCassandra|TestRelationsAgainstCassandra|TestJoinsAgainstCassandra|TestGeneratedPackageRunsAgainstCassandra|TestGeneratedRelationsRunAgainstCassandra) ' "$out")
 if [ "$got" -ne "$want" ]; then
   echo "  $got of $want Cassandra suites passed — a suite that skipped proved nothing"
   fail=1

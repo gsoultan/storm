@@ -168,3 +168,196 @@ func bindIn(n *node, tabs []*table, aliases []string, look func(string) (*table,
 	}
 	return nil
 }
+
+// Cross-table reads: a declared join, or a read that projects expressions.
+//
+// The row such a statement is evaluated against is every table's row side by
+// side, in FROM-then-JOIN order; offs are where each table's columns start.
+
+// joined is st's tables, in order, and where each one's columns start.
+func joined(st *stmt, t *table) (tabs []*table, aliases []string, offs []int) {
+	tabs = append([]*table{t}, st.jt...)
+	aliases = append([]string{st.alias}, st.jalias...)
+	at := 0
+	for _, x := range tabs {
+		offs = append(offs, at)
+		at += len(x.cols)
+	}
+	return tabs, aliases, offs
+}
+
+// bindJoin sets every identifier's column in the side-by-side row: a
+// qualified name is the table whose alias (or, unaliased, whose name) it is;
+// an unqualified one is the one table that has the column.
+func bindJoin(n *node, tabs []*table, aliases []string, offs []int) error {
+	var err error
+	walk(n, func(x *node) {
+		if err != nil {
+			return
+		}
+		switch x.op {
+		case opExists:
+			err = errors.New("cqldrv: an EXISTS is not run in a cross-table read")
+		case opIdent:
+			q, _ := x.lit.(string)
+			at := -1
+			for i, t := range tabs {
+				if q != "" && (aliases[i] == q || aliases[i] == "" && t.name == q) {
+					at = i
+					break
+				}
+				if _, ok := t.index[x.text]; q == "" && ok {
+					if at >= 0 {
+						err = errors.New("cqldrv: the column " + x.text + " is in more than one table; qualify it")
+						return
+					}
+					at = i
+				}
+			}
+			if at < 0 {
+				err = errors.New("cqldrv: no table in the read has " + q + "." + x.text)
+				return
+			}
+			c, ok := tabs[at].index[x.text]
+			if !ok {
+				err = errors.New("cqldrv: " + tabs[at].name + " has no column " + x.text)
+				return
+			}
+			x.col, x.arg = offs[at]+c, 0
+		}
+	})
+	return err
+}
+
+// within reports whether n reads only the columns in [lo, hi) of the row.
+func within(n *node, lo, hi int) bool {
+	ok := true
+	walk(n, func(x *node) {
+		ok = ok && (x.op != opIdent || x.col >= lo && x.col < hi) && x.op != opExists
+	})
+	return ok
+}
+
+// local is n with its columns moved back by off, for a read of one table.
+func local(n *node, off int) *node {
+	c := cloneNode(n)
+	walk(c, func(x *node) {
+		if x.op == opIdent {
+			x.col -= off
+		}
+	})
+	return c
+}
+
+// cross runs a cross-table read: the FROM table read by the WHERE's own
+// predicates on it, then each JOIN in turn, its table read by the keys the
+// rows so far hold where the ON sets one of its columns equal to one of
+// theirs, and hash-joined on that pair; then the WHERE, the ORDER BY and the
+// window over the joined rows.
+func (p *Pool) cross(ctx context.Context, st *stmt, t *table, args []any, now string) ([][]any, error) {
+	tabs, _, offs := joined(st, t)
+	width := offs[len(offs)-1] + len(tabs[len(tabs)-1].cols)
+	var own []*node
+	for _, c := range conjuncts(st.where, nil) {
+		if within(c, 0, len(t.cols)) {
+			own = append(own, c)
+		}
+	}
+	base, err := p.fetch(ctx, t, and(own), args, now)
+	if err != nil {
+		return nil, err
+	}
+	rows := make([][]any, len(base))
+	for i, r := range base {
+		rows[i] = make([]any, width)
+		copy(rows[i], r)
+	}
+	for j, u := range st.jt {
+		lo, hi := offs[j+1], offs[j+1]+len(u.cols)
+		var mine []*node
+		inner, outer := -1, -1
+		for _, c := range conjuncts(st.jon[j], nil) {
+			switch {
+			case within(c, lo, hi):
+				mine = append(mine, local(c, lo))
+			case inner < 0 && c.op == opBinary && c.text == "=" && c.kids[0].op == opIdent && c.kids[1].op == opIdent:
+				a, b := c.kids[0].col, c.kids[1].col
+				if b >= lo && b < hi {
+					a, b = b, a
+				}
+				if a >= lo && a < hi && b < lo {
+					inner, outer = a-lo, b
+				}
+			}
+		}
+		groups := map[string][][]any{}
+		if inner >= 0 {
+			var keys []any
+			seen := map[string]bool{}
+			for _, r := range rows {
+				if v := r[outer]; v != nil && !seen[keyID([]any{v})] {
+					seen[keyID([]any{v})] = true
+					keys = append(keys, v)
+				}
+			}
+			if len(keys) > 0 {
+				in := &node{op: opIn, kids: []*node{{op: opIdent, text: u.cols[inner], col: inner}, {op: opLit, lit: keys}}}
+				found, err := p.fetch(ctx, u, and(append(mine, in)), args, now)
+				if err != nil {
+					return nil, err
+				}
+				for _, r := range found {
+					k := keyID([]any{r[inner]})
+					groups[k] = append(groups[k], r)
+				}
+			}
+		} else {
+			found, err := p.fetch(ctx, u, and(mine), args, now)
+			if err != nil {
+				return nil, err
+			}
+			groups[""] = found
+		}
+		var next [][]any
+		for _, l := range rows {
+			k := ""
+			if inner >= 0 {
+				if l[outer] == nil {
+					k = "\x00none"
+				} else {
+					k = keyID([]any{l[outer]})
+				}
+			}
+			matched := false
+			for _, r := range groups[k] {
+				c := append([]any(nil), l...)
+				copy(c[lo:hi], r)
+				v, err := eval(st.jon[j], mkEnv(c, args, now))
+				if err != nil {
+					return nil, err
+				}
+				if truth(v) == 1 {
+					next, matched = append(next, c), true
+				}
+			}
+			if !matched && st.jleft[j] {
+				next = append(next, l)
+			}
+		}
+		rows = next
+	}
+	out := rows[:0]
+	for _, r := range rows {
+		if st.where != nil {
+			v, err := eval(st.where, mkEnv(r, args, now))
+			if err != nil {
+				return nil, err
+			}
+			if truth(v) != 1 {
+				continue
+			}
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}

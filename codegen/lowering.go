@@ -1351,6 +1351,18 @@ func cassandraLowering() lowering {
 		Placeholder:     cql.Placeholder,
 		PlaceholderExpr: "runtime.SQLitePlaceholder",
 
+		JoinSelect: func(t string, j *schema.Join, _ func(schema.CTE) (string, string),
+			lv func(table, alias string) string) (string, error) {
+			return cql.JoinSelect(t, j, func(tb, al string) cql.Live { return cql.Live(lv(tb, al)) })
+		},
+		JoinPieces: func(t string, j *schema.Join, _ func(schema.CTE) (string, string),
+			lv func(table, alias string) string) ([][2]string, string, string, error) {
+			return cql.JoinPieces(t, j, func(tb, al string) cql.Live { return cql.Live(lv(tb, al)) })
+		},
+		JoinSuffix: cql.JoinSuffix,
+		JoinDeclaredWhere: func(j *schema.Join, driving string) (string, error) {
+			return cql.JoinDeclaredWhere(j, cql.Live(driving))
+		},
 		TopNWindow: func(t string, cols []string, key, _, l string) string {
 			return cql.TopN(t, cols, key, cql.Live(l))
 		},

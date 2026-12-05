@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/gsoultan/storm/v2/compile/cql"
 	"github.com/gsoultan/storm/v2/compile/liteddl"
 	"github.com/gsoultan/storm/v2/schema"
 )
@@ -31,8 +32,12 @@ import (
 // Relations, fetch plans, child Top-N reads and the EXISTS predicates and
 // probes they bring are run by cqldrv over the tables they name.
 //
-// Not generated yet, each refused naming the construct: joins, unions,
-// aggregates, arcs, a self-reference (its recursive read), a unique key over an expression or with a WHERE of the model's
+// A declared join is run by cqldrv when compile/cql can write it: one over a
+// declared aggregation, or with an expression cqldrv does not evaluate, is
+// refused naming it.
+//
+// Not generated yet, each refused naming the construct: unions, aggregates,
+// arcs, a self-reference (its recursive read), a unique key over an expression or with a WHERE of the model's
 // own, ON UPDATE actions, row locks and the claim, counter steps and
 // INSERT … SELECT.
 func Check(s *schema.Schema) error {
@@ -52,7 +57,7 @@ func Check(s *schema.Schema) error {
 	}
 	for _, t := range s.Tables {
 		for what, used := range map[string]bool{
-			"a join": len(t.Joins) > 0, "an aggregate": len(t.Aggregates) > 0,
+			"an aggregate":            len(t.Aggregates) > 0,
 			"a polymorphic reference": len(t.Arcs) > 0 || len(t.AnyRefs) > 0,
 			"a projection":            len(t.Projections) > 0,
 			"Takes":                   t.Takes,
@@ -62,6 +67,18 @@ func Check(s *schema.Schema) error {
 		} {
 			if used {
 				later(t, what)
+			}
+		}
+		for _, j := range t.Joins {
+			_, err := cql.JoinSelect(t.Name, j, nil)
+			if err == nil {
+				_, err = cql.JoinSuffix(j)
+			}
+			if err == nil {
+				_, err = cql.JoinDeclaredWhere(j, "")
+			}
+			if err != nil {
+				problems = append(problems, "  "+at(t.Pos)+t.Name+": join "+j.Name+": "+err.Error())
 			}
 		}
 		for _, rel := range t.Relations {

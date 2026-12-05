@@ -24,6 +24,18 @@ type stmt struct {
 	nulls  []bool
 	limit  *node
 	offset *node
+	// A cross-table read: its outputs (expressions, named by outNames), the
+	// FROM table's alias, and each JOIN's table, alias, kind and ON. outs is
+	// nil for a read of plain columns of one table.
+	outs     []*node
+	outNames []string
+	alias    string
+	jtabs    []string
+	jalias   []string
+	jleft    []bool
+	jon      []*node
+	// jt are jtabs' tables, set when bound.
+	jt []*table
 	// per is the column a LIMIT counts within (`LIMIT n PER "c"`): at most
 	// n rows for each of its values, or "".
 	per string
@@ -56,6 +68,7 @@ func (st *stmt) clone() *stmt {
 	c := *st
 	c.where, c.limit, c.offset = cloneNode(st.where), cloneNode(st.limit), cloneNode(st.offset)
 	c.order = cloneNodes(st.order)
+	c.outs, c.jon = cloneNodes(st.outs), cloneNodes(st.jon)
 	c.sets = cloneNodes(st.sets)
 	c.rows = make([][]*node, len(st.rows))
 	for i, r := range st.rows {
@@ -68,6 +81,8 @@ func (st *stmt) clone() *stmt {
 func (st *stmt) nodes() []*node {
 	out := []*node{st.where, st.limit, st.offset}
 	out = append(out, st.order...)
+	out = append(out, st.outs...)
+	out = append(out, st.jon...)
 	out = append(out, st.sets...)
 	for _, r := range st.rows {
 		out = append(out, r...)

@@ -12,15 +12,13 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/gsoultan/storm/v2/compile/cql"
 	"github.com/gsoultan/storm/v2/schema"
 )
 
 // Functions are the functions runtime/caduceusdrv/cqldrv evaluates in a CHECK
-// or a generated column, by their lower-case names.
-var Functions = map[string]bool{
-	"lower": true, "upper": true, "trim": true, "length": true, "char_length": true,
-	"abs": true, "coalesce": true,
-}
+// or a generated column, by their lower-case names: compile/cql's list.
+var Functions = cql.Functions
 
 // keywords are the words an expression may hold besides columns and
 // Functions.

@@ -77,11 +77,13 @@ columns, defaults, unique and foreign keys, `CHECK` constraints and
 generated columns in `_storm_schema`, and the driver holds every write to
 them, `ON DELETE` included. Relations, fetch plans, many-to-many loads,
 `ChildTop` and the `Has…` predicates and probes run too: an EXISTS is
-answered by the driver from one read of the related table. The adapter's contract and a
+answered by the driver from one read of the related table. Declared joins,
+inner and LEFT, are hash-joined in the driver, each joined table read once by
+`IN` over the keys the rows so far carry. The adapter's contract and a
 generated package's reads and writes pass against Cassandra 5.0 and ScyllaDB
 2025.1, held there by a new CI job (`scripts/check/cassandra.sh`).
 
-- **Not generated yet, refused by name:** declared joins, aggregates, unions,
+- **Not generated yet, refused by name:** aggregates (in a declared join too), unions,
   a self-reference's recursive read, projections, arcs, row locks, upserts
   and `RETURNING`, and a `CHECK` or generated column using a cast or a function
   the driver does not evaluate. They are being added in stages.

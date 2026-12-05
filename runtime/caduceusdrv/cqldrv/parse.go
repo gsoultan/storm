@@ -266,15 +266,29 @@ func (p *parser) selectStmt() (*stmt, error) {
 		p.i++
 		st.sel = selOne
 	default:
+		plain := true
 		for {
-			c, err := p.ident()
+			e, err := p.expr()
 			if err != nil {
 				return nil, err
 			}
-			st.cols = append(st.cols, c)
+			name := ""
+			if p.word("AS") {
+				if name, err = p.ident(); err != nil {
+					return nil, err
+				}
+			}
+			plain = plain && name == "" && e.op == opIdent && e.lit == nil
+			st.outs, st.outNames = append(st.outs, e), append(st.outNames, name)
 			if !p.punct(",") {
 				break
 			}
+		}
+		if plain {
+			for _, e := range st.outs {
+				st.cols = append(st.cols, e.text)
+			}
+			st.outs, st.outNames = nil, nil
 		}
 	}
 	if err := p.expect(p.word("FROM")); err != nil {
@@ -283,6 +297,45 @@ func (p *parser) selectStmt() (*stmt, error) {
 	var err error
 	if st.table, err = p.ident(); err != nil {
 		return nil, err
+	}
+	if p.word("AS") {
+		if st.alias, err = p.ident(); err != nil {
+			return nil, err
+		}
+	}
+	for {
+		left := p.word("LEFT")
+		if !p.word("JOIN") {
+			if left {
+				return nil, p.unexpected()
+			}
+			break
+		}
+		t, err := p.ident()
+		if err != nil {
+			return nil, err
+		}
+		a := ""
+		if p.word("AS") {
+			if a, err = p.ident(); err != nil {
+				return nil, err
+			}
+		}
+		if err := p.expect(p.word("ON")); err != nil {
+			return nil, err
+		}
+		on, err := p.expr()
+		if err != nil {
+			return nil, err
+		}
+		st.jtabs, st.jalias, st.jleft, st.jon = append(st.jtabs, t), append(st.jalias, a), append(st.jleft, left), append(st.jon, on)
+	}
+	if len(st.jtabs) > 0 && st.sel == selCols && st.outs == nil {
+		// A join's plain columns are resolved across its tables too.
+		for _, c := range st.cols {
+			st.outs, st.outNames = append(st.outs, &node{op: opIdent, text: c, col: -1}), append(st.outNames, "")
+		}
+		st.cols = nil
 	}
 	if st.where, err = p.whereClause(); err != nil {
 		return nil, err
@@ -561,7 +614,7 @@ var reserved = map[string]bool{
 	"AND": true, "OR": true, "NOT": true, "IS": true, "IN": true, "LIKE": true, "ILIKE": true,
 	"BETWEEN": true, "WHEN": true, "THEN": true, "ELSE": true, "END": true, "SELECT": true, "FROM": true,
 	"WHERE": true, "ORDER": true, "BY": true, "LIMIT": true, "OFFSET": true, "SET": true, "VALUES": true,
-	"ASC": true, "DESC": true, "NULLS": true, "PER": true, "AS": true,
+	"ASC": true, "DESC": true, "NULLS": true, "PER": true, "AS": true, "JOIN": true, "LEFT": true, "ON": true,
 }
 
 func isCmp(s string) bool {

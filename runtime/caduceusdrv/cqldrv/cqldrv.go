@@ -123,9 +123,25 @@ func (p *Pool) bound(ctx context.Context, q string) (*stmt, *table, error) {
 	}
 	st = parsed.clone()
 	look := func(name string) (*table, error) { return p.table(ctx, name) }
-	for _, n := range st.nodes() {
-		if err := bindIn(n, []*table{t}, []string{""}, look); err != nil {
-			return nil, nil, err
+	if st.outs != nil || len(st.jtabs) > 0 {
+		for _, name := range st.jtabs {
+			u, err := p.table(ctx, name)
+			if err != nil {
+				return nil, nil, err
+			}
+			st.jt = append(st.jt, u)
+		}
+		tabs, aliases, offs := joined(st, t)
+		for _, n := range st.nodes() {
+			if err := bindJoin(n, tabs, aliases, offs); err != nil {
+				return nil, nil, err
+			}
+		}
+	} else {
+		for _, n := range st.nodes() {
+			if err := bindIn(n, []*table{t}, []string{""}, look); err != nil {
+				return nil, nil, err
+			}
 		}
 	}
 	if st.per != "" {
