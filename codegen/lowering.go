@@ -11,6 +11,7 @@ package codegen
 import (
 	"github.com/gsoultan/storm/v2/compile/clickhouse"
 	"github.com/gsoultan/storm/v2/compile/cockroach"
+	"github.com/gsoultan/storm/v2/compile/cql"
 	"github.com/gsoultan/storm/v2/compile/mariadb"
 	"github.com/gsoultan/storm/v2/compile/mssql"
 	"github.com/gsoultan/storm/v2/compile/mysql"
@@ -288,12 +289,9 @@ type upsertLowering struct {
 }
 
 func loweringFor(d Dialect) lowering {
-	if d == DialectCassandra {
-		l := sqliteLowering()
-		l.name = "cassandra"
-		return l
-	}
 	switch d {
+	case DialectCassandra:
+		return cassandraLowering()
 	case DialectMySQL:
 		return mysqlLowering()
 	case DialectMariaDB:
@@ -1279,6 +1277,81 @@ func clickhouseLowering() lowering {
 		PlaceholderExpr: "runtime.ClickHousePlaceholder",
 
 		upsertSkipped: "ClickHouse has no conflict clause, and enforces no key to conflict on",
+		noReturning:   true,
+	}
+}
+
+// cassandraLowering is the Cassandra and ScyllaDB side of the seam. compile/cql
+// says what the server runs and what runtime/caduceusdrv/cqldrv finishes on
+// the client. What is nil here is not generated yet, and compile/cqlddl
+// refuses the model constructs that would reach it: joins, unions,
+// aggregates, recursion, fetch plans and relation predicates, row locks, the
+// queue claim, DISTINCT ON, the round-robin read, data-modifying WITH,
+// INSERT … SELECT, RETURNING and the upsert.
+func cassandraLowering() lowering {
+	return lowering{
+		name:  "cassandra",
+		Ident: cql.Ident,
+		Frag: func(op, ident string, _ *schema.Column) (string, string, bool) {
+			return cql.Frag(op, ident)
+		},
+		SelectPrefix:      cql.SelectPrefix,
+		CountPrefix:       cql.CountPrefix,
+		ExistsPrefix:      cql.ExistsPrefix,
+		ExistsSuffix:      cql.ExistsSuffix,
+		LimitOffsetSuffix: cql.LimitOffsetSuffix,
+		DefaultOrderBy:    cql.DefaultOrderBy,
+		OrderTerm:         cql.OrderTerm,
+		OrderLead:         cql.OrderLead,
+		OrderSep:          cql.OrderSep,
+		NDirections:       cql.NDirections,
+		TupleOpen:         cql.TupleOpen,
+		TupleSep:          cql.TupleSep,
+		TupleClose:        cql.TupleClose,
+		RowCmpOp:          cql.RowCmpOp,
+
+		NumLockModes: cql.NumLockModes,
+		LockSuffix:   cql.LockSuffix,
+		LockName:     pgsqlLockName,
+		LockDoc:      pgsqlLockDoc,
+		LockNotes:    cql.LockNotes,
+		LockOmitted:  cql.LockOmitted,
+
+		LockRefusedCounted: pgsql.LockRefusedCounted,
+		LockRefusedProbed:  pgsql.LockRefusedProbed,
+		LockRefusedGrouped: pgsql.LockRefusedGrouped,
+		LockRefusedJoined:  pgsql.LockRefusedJoined,
+
+		KeyType:           cql.ColumnType,
+		RecursiveMaxDepth: func(string) int64 { return 0 },
+		// No RETURNING, so a server-made key could not be learned, and CQL
+		// makes none: storm makes it, a version 7 as the model's default asks.
+		KeysAreClientSide: true,
+
+		SoftDeleteWhere: cql.SoftDeleteWhere,
+		SoftDeleteSet:   cql.SoftDeleteSet,
+		RestoreSet:      cql.RestoreSet,
+		LiveFor:         func(alias, col string) string { return string(cql.LiveFor(alias, col)) },
+
+		InsertStmt:      cql.InsertStmt,
+		InsertPrefix:    cql.InsertPrefix,
+		InsertParts:     func([]string) (string, string, string, string) { return cql.InsertParts() },
+		ReturningClause: cql.ReturningClause,
+		UpdatePrefix:    cql.UpdatePrefix,
+		DeletePrefix:    cql.DeletePrefix,
+		SetFrag:         cql.SetFrag,
+		BumpFrag:        cql.BumpFrag,
+		AddFrag:         cql.AddFrag,
+		IncWhenFrag:     cql.IncWhenFrag,
+		NowFrag:         cql.NowFrag,
+		SetLead:         cql.SetLead,
+		SetSep:          cql.SetSep,
+		WhereLead:       cql.WhereLead,
+		WhereSep:        cql.WhereSep,
+		Placeholder:     cql.Placeholder,
+		PlaceholderExpr: "runtime.SQLitePlaceholder",
+
+		upsertSkipped: "Cassandra's conflict handling names no target: a lightweight transaction only applies or does not",
 		noReturning:   true,
 	}
 }

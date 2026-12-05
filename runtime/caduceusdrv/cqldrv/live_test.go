@@ -1,0 +1,351 @@
+// Copyright (c) 2026 Gembit Soultan Shirazi
+// SPDX-License-Identifier: MIT
+//
+// This file is part of storm, a compile-time ORM for PostgreSQL and Go,
+// created and owned by Gembit Soultan Shirazi.
+// Use of this source code is governed by the MIT License that can be
+// found in the LICENSE file at the root of this repository.
+
+package cqldrv
+
+// The adapter's own contract, against a server named by STORM_CQL_DSN, e.g.
+// cassandra://localhost:9042. scripts/check/cassandra.sh runs it in CI, against
+// Cassandra and against ScyllaDB.
+
+import (
+	"context"
+	"errors"
+	"net/url"
+	"os"
+	"strconv"
+	"testing"
+
+	"github.com/gsoultan/caduceus/cassandra"
+	"github.com/gsoultan/storm/v2/compile/cqlddl"
+	"github.com/gsoultan/storm/v2/runtime"
+	"github.com/gsoultan/storm/v2/schema"
+)
+
+func liveSchema() *schema.Schema {
+	uuid := schema.Type{Name: schema.TypeUUID}
+	text := schema.Type{Name: schema.TypeText}
+	return &schema.Schema{Tables: []*schema.Table{
+		{Name: "a_parents", PrimaryKey: []string{"id"}, Columns: []*schema.Column{
+			{Name: "id", Type: uuid, NotNull: true}, {Name: "email", Type: text, NotNull: true},
+			{Name: "n", Type: schema.Type{Name: schema.TypeInt4}, NotNull: true, Default: "0"},
+			{Name: "ok", Type: schema.Type{Name: schema.TypeBool}},
+			{Name: "at", Type: schema.Type{Name: schema.TypeTimestamptz}, Default: "now()"},
+			{Name: "gone", Type: schema.Type{Name: schema.TypeTimestamptz}}},
+			Uniques: []*schema.Unique{{Name: "uq_a_parents_email", Columns: []string{"email"}}},
+			Indexes: []*schema.Index{{Name: "ix_live_n", Unique: true, LiveCol: "gone",
+				Columns: []schema.IndexColumn{{Name: "n"}}}}},
+		{Name: "a_kids", PrimaryKey: []string{"id"}, Columns: []*schema.Column{
+			{Name: "id", Type: uuid, NotNull: true}, {Name: "parent", Type: uuid, NotNull: true}},
+			ForeignKeys: []*schema.ForeignKey{{Name: "fk_a_kids_parent", Columns: []string{"parent"},
+				RefTable: "a_parents", RefColumns: []string{"id"}, OnDelete: schema.Cascade}}},
+		{Name: "a_notes", PrimaryKey: []string{"id"}, Columns: []*schema.Column{
+			{Name: "id", Type: uuid, NotNull: true}, {Name: "parent", Type: uuid}},
+			ForeignKeys: []*schema.ForeignKey{{Name: "fk_a_notes_parent", Columns: []string{"parent"},
+				RefTable: "a_parents", RefColumns: []string{"id"}, OnDelete: schema.SetNull}}},
+		{Name: "a_pins", PrimaryKey: []string{"a", "b"}, Columns: []*schema.Column{
+			{Name: "a", Type: schema.Type{Name: schema.TypeInt8}, NotNull: true},
+			{Name: "b", Type: text, NotNull: true},
+			{Name: "parent", Type: uuid}},
+			ForeignKeys: []*schema.ForeignKey{{Name: "fk_a_pins_parent", Columns: []string{"parent"},
+				RefTable: "a_parents", RefColumns: []string{"id"}, OnDelete: schema.Restrict}}},
+	}}
+}
+
+// liveSession opens a fresh keyspace on STORM_CQL_DSN, dropped at the end.
+func liveSession(t *testing.T, name string) *cassandra.Session {
+	t.Helper()
+	dsn := os.Getenv("STORM_CQL_DSN")
+	if dsn == "" {
+		t.Skip("STORM_CQL_DSN unset")
+	}
+	ctx := context.Background()
+	admin, err := cassandra.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ks := name + strconv.Itoa(os.Getpid())
+	for _, q := range []string{"DROP KEYSPACE IF EXISTS " + ks,
+		"CREATE KEYSPACE " + ks + " WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1}"} {
+		if err := admin.Exec(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	admin.Close()
+	u, _ := url.Parse(dsn)
+	u.Path = "/" + ks
+	s, err := cassandra.Connect(ctx, u.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		s.Exec(context.Background(), "DROP KEYSPACE IF EXISTS "+ks)
+		s.Close()
+	})
+	return s
+}
+
+func livePool(t *testing.T) (*Pool, *cassandra.Session) {
+	t.Helper()
+	s := liveSession(t, "storm_a")
+	ctx := context.Background()
+	sts, err := cqlddl.Statements(liveSchema())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, st := range sts {
+		if err := s.Exec(ctx, st); err != nil {
+			t.Fatalf("%s: %v", st, err)
+		}
+	}
+	p, err := NewPool(ctx, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p, s
+}
+
+func k(b byte) [16]byte { var u [16]byte; u[15] = b; return u }
+
+// stored counts a table's rows in Cassandra itself.
+func stored(t *testing.T, s *cassandra.Session, table string) int64 {
+	t.Helper()
+	var n int64
+	if err := s.QueryRow(context.Background(), `SELECT count(*) FROM "`+table+`"`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func all(t *testing.T, p runtime.Executor, q string, args ...any) [][]any {
+	t.Helper()
+	r, err := p.Query(context.Background(), q, args)
+	if err != nil {
+		t.Fatalf("%s: %v", q, err)
+	}
+	defer r.Close()
+	var out [][]any
+	for r.Next() {
+		out = append(out, append([]any(nil), r.(runtime.ValueRows).Values()...))
+	}
+	return out
+}
+
+func exec(t *testing.T, p runtime.Executor, q string, args ...any) int64 {
+	t.Helper()
+	n, err := p.Exec(context.Background(), q, args)
+	if err != nil {
+		t.Fatalf("%s: %v", q, err)
+	}
+	return n
+}
+
+type source struct {
+	rows [][]any
+	i    int
+}
+
+func (s *source) Next() bool    { s.i++; return s.i <= len(s.rows) }
+func (s *source) Values() []any { return s.rows[s.i-1] }
+func (s *source) Err() error    { return nil }
+
+const insParent = `INSERT INTO "a_parents" ("id", "email", "n", "ok") VALUES (?1, ?2, ?3, ?4)`
+
+func TestTheAdapterAgainstCassandra(t *testing.T) {
+	p, s := livePool(t)
+	ctx := context.Background()
+	one, two, three := k(1), k(2), k(3)
+	if n := exec(t, p, insParent, &one, "a@x", int64(1), true); n != 1 {
+		t.Fatal(n)
+	}
+	if stored(t, s, "a_parents") != 1 {
+		t.Fatal("an insert did not reach Cassandra")
+	}
+	// Defaults: n's constant, at's now().
+	exec(t, p, `INSERT INTO "a_parents" ("id", "email") VALUES (?1, ?2)`, two, "b@x")
+	got := all(t, p, `SELECT "n", "at" FROM "a_parents" WHERE "id" = ?1`, two)
+	if len(got) != 1 || got[0][0] != int64(0) || len(got[0][1].(string)) != len(TimestampFormat) {
+		t.Errorf("defaults: %v", got)
+	}
+
+	for name, c := range map[string]struct {
+		q    string
+		args []any
+		want error
+	}{
+		"a duplicate key":   {insParent, []any{one, "z@x", int64(9), nil}, runtime.ErrUniqueViolation},
+		"a duplicate email": {insParent, []any{three, "a@x", int64(9), nil}, runtime.ErrUniqueViolation},
+		"a live unique key": {insParent, []any{three, "c@x", int64(1), nil}, runtime.ErrUniqueViolation},
+		"a NULL email":      {insParent, []any{three, nil, int64(9), nil}, runtime.ErrNotNullViolation},
+		"a dangling kid": {`INSERT INTO "a_kids" ("id", "parent") VALUES (?1, ?2)`, []any{k(9), k(99)},
+			runtime.ErrForeignKeyViolation},
+		"an update onto a taken email": {`UPDATE "a_parents" SET "email" = ?1 WHERE "id" = ?2`,
+			[]any{"a@x", two}, runtime.ErrUniqueViolation},
+	} {
+		if _, err := p.Exec(ctx, c.q, c.args); !errors.Is(err, c.want) {
+			t.Errorf("%s: %v, want %v", name, err, c.want)
+		}
+	}
+	// A live-scoped key: a soft-deleted row gives its value up.
+	exec(t, p, `UPDATE "a_parents" SET "gone" = now() WHERE "id" = ?1`, one)
+	exec(t, p, insParent, three, "c@x", int64(1), nil)
+	if _, err := p.Exec(ctx, `UPDATE "a_parents" SET "gone" = NULL WHERE "id" = ?1`, []any{one}); !errors.Is(err, runtime.ErrUniqueViolation) {
+		t.Errorf("restoring onto a taken live key: %v", err)
+	}
+	exec(t, p, `UPDATE "a_parents" SET "n" = 5 WHERE "id" = ?1`, three)
+	exec(t, p, `UPDATE "a_parents" SET "gone" = NULL WHERE "id" = ?1`, one)
+
+	// Reads: by key, by key list, by scan, ordered and cut.
+	if got := all(t, p, `SELECT "email" FROM "a_parents" WHERE "id" IN ?1 ORDER BY "email" DESC`,
+		&[][16]byte{one, three, k(77)}); len(got) != 2 || got[0][0] != "c@x" {
+		t.Errorf("by key list: %v", got)
+	}
+	if got := all(t, p, `SELECT "email" FROM "a_parents" WHERE "n" > ?1 OR "ok" IS NOT NULL ORDER BY "n" DESC LIMIT ?2 OFFSET ?3`,
+		int64(0), int64(1), int64(1)); len(got) != 1 || got[0][0] != "a@x" {
+		t.Errorf("a scan: %v", got)
+	}
+	if got := all(t, p, `SELECT count(*) FROM "a_parents" WHERE "email" = ?1`, "b@x"); got[0][0] != int64(1) {
+		t.Errorf("a filtered count: %v", got)
+	}
+	if got := all(t, p, `SELECT 1 FROM "a_parents" WHERE "email" LIKE ?1 LIMIT 1`, "%@x"); len(got) != 1 {
+		t.Errorf("exists: %v", got)
+	}
+
+	// Writes by predicate count the rows they changed.
+	if n := exec(t, p, `UPDATE "a_parents" SET "n" = "n" + ?1 WHERE "email" LIKE ?2`, int64(10), "%@x"); n != 3 {
+		t.Errorf("an update by predicate changed %d", n)
+	}
+	if got := all(t, p, `SELECT "n" FROM "a_parents" WHERE "id" = ?1`, one); got[0][0] != int64(11) {
+		t.Errorf("n is %v", got)
+	}
+	if n := exec(t, p, `UPDATE "a_parents" SET "n" = "n" WHERE "id" = ?1`, one); n != 1 {
+		t.Errorf("an update that changes nothing still matched: %d", n)
+	}
+	if _, err := p.Exec(ctx, `UPDATE "a_parents" SET "id" = ?1 WHERE "id" = ?2`, []any{k(50), one}); err == nil {
+		t.Error("a key was changed in place")
+	}
+
+	// ON DELETE: CASCADE, SET NULL, RESTRICT.
+	exec(t, p, `INSERT INTO "a_kids" ("id", "parent") VALUES (?1, ?2)`, k(10), two)
+	exec(t, p, `INSERT INTO "a_notes" ("id", "parent") VALUES (?1, ?2)`, k(11), two)
+	exec(t, p, `INSERT INTO "a_pins" ("a", "b", "parent") VALUES (?1, ?2, ?3)`, int64(1), "x", three)
+	if n := exec(t, p, `DELETE FROM "a_parents" WHERE "id" = ?1`, two); n != 1 {
+		t.Fatal(n)
+	}
+	if stored(t, s, "a_kids") != 0 {
+		t.Error("the cascade did not delete the kid")
+	}
+	if got := all(t, p, `SELECT "parent" FROM "a_notes"`); got[0][0] != nil {
+		t.Errorf("SET NULL left %v", got)
+	}
+	if _, err := p.Exec(ctx, `DELETE FROM "a_parents" WHERE "id" = ?1`, []any{three}); !errors.Is(err, runtime.ErrForeignKeyViolation) {
+		t.Errorf("RESTRICT: %v", err)
+	}
+	if got := all(t, p, `SELECT "b" FROM "a_pins" WHERE "a" = ?1 AND "b" = ?2`, int64(1), "x"); len(got) != 1 {
+		t.Errorf("a composite key read: %v", got)
+	}
+	if n := exec(t, p, `DELETE FROM "a_pins" WHERE "b" = ?1`, "x"); n != 1 {
+		t.Errorf("a delete by scan: %d", n)
+	}
+
+	// A unit of work: writes are made as they run.
+	tx, _ := p.StartTx(ctx)
+	if _, err := tx.Exec(ctx, insParent, []any{k(4), "d@x", int64(40), nil}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Batch(ctx, []runtime.BatchOp{{SQL: `SELECT count(*) FROM "a_parents"`, WantRows: true}}, nil); err != nil {
+		t.Error(err)
+	}
+	if _, err := tx.CopyFrom(ctx, "a_kids", []string{"id", "parent"}, &source{rows: [][]any{{k(12), k(4)}}}); err != nil {
+		t.Error(err)
+	}
+	if err := tx.Rollback(ctx); !errors.Is(err, ErrNoRollback) {
+		t.Errorf("rolling back a write: %v", err)
+	}
+	if stored(t, s, "a_parents") != 3 {
+		t.Error("a unit's write did not stand")
+	}
+	if _, err := tx.Exec(ctx, insParent, nil); !errors.Is(err, runtime.ErrTxDone) {
+		t.Error(err)
+	}
+	if _, err := tx.Query(ctx, "SELECT 1", nil); !errors.Is(err, runtime.ErrTxDone) {
+		t.Error(err)
+	}
+	if _, err := tx.CopyFrom(ctx, "a_kids", nil, nil); !errors.Is(err, runtime.ErrTxDone) {
+		t.Error(err)
+	}
+	if tx.Batch(ctx, nil, nil) != runtime.ErrTxDone || tx.Commit(ctx) != runtime.ErrTxDone || tx.Rollback(ctx) != runtime.ErrTxDone {
+		t.Error("ended twice")
+	}
+	tx, _ = p.StartTx(ctx)
+	tx.Query(ctx, `SELECT count(*) FROM "a_parents"`, nil)
+	if err := tx.Rollback(ctx); err != nil {
+		t.Errorf("rolling back a read-only unit: %v", err)
+	}
+	tx, _ = p.StartTx(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		t.Error(err)
+	}
+
+	// A bulk load, and a batch.
+	rows := make([][]any, 30)
+	for i := range rows {
+		rows[i] = []any{k(byte(100 + i)), k(4)}
+	}
+	if n, err := p.CopyFrom(ctx, "a_kids", []string{"id", "parent"}, &source{rows: rows}); err != nil || n != 30 {
+		t.Fatal(n, err)
+	}
+	if _, err := p.CopyFrom(ctx, "a_kids", []string{"id"}, &source{rows: [][]any{{k(1), k(2)}}}); err == nil {
+		t.Error("a row of the wrong width")
+	}
+	if _, err := p.CopyFrom(ctx, "nope", nil, &source{}); err == nil {
+		t.Error("an unknown table")
+	}
+	var seen []int64
+	if err := p.Batch(ctx, []runtime.BatchOp{
+		{SQL: `DELETE FROM "a_kids" WHERE "parent" = ?1`, Args: []any{k(4)}},
+		{SQL: `SELECT count(*) FROM "a_kids"`, WantRows: true},
+	}, func(i int, r runtime.Rows, n int64, err error) error {
+		seen = append(seen, n)
+		return err
+	}); err != nil || seen[0] != 31 {
+		t.Error(seen, err)
+	}
+	stop := errors.New("stop")
+	if err := p.Batch(ctx, []runtime.BatchOp{{SQL: `SELECT 1 FROM "a_kids"`, WantRows: true}},
+		func(int, runtime.Rows, int64, error) error { return stop }); err != stop {
+		t.Error(err)
+	}
+	for _, bad := range []string{`SELECT "a" FROM "nowhere"`, `SELECT "nope" FROM "a_kids"`, `DROP TABLE "a_kids"`,
+		`SELECT "id" FROM "a_kids" WHERE "nope" = 1`} {
+		if _, err := p.Query(ctx, bad, nil); err == nil {
+			t.Errorf("%s ran", bad)
+		}
+	}
+	if _, err := p.Query(ctx, insParent, nil); err == nil {
+		t.Error("Query ran a write")
+	}
+	if _, err := p.Exec(ctx, `SELECT 1 FROM "a_kids"`, nil); err == nil {
+		t.Error("Exec ran a read")
+	}
+	if err := p.Batch(ctx, []runtime.BatchOp{{SQL: `SELECT "a" FROM "nowhere"`}}, nil); err == nil {
+		t.Error("a failing batch")
+	}
+	if p.Session() != s {
+		t.Error("Session")
+	}
+	if err := p.Refresh(ctx); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestAPoolNeedsTheCatalogueAgainstCassandra(t *testing.T) {
+	s := liveSession(t, "storm_e")
+	if _, err := NewPool(context.Background(), s); err == nil {
+		t.Error("a pool opened on a keyspace storm's DDL was never applied to")
+	}
+}

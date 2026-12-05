@@ -10,82 +10,83 @@ package cqldrv
 
 import (
 	"context"
-	"sync"
+	"errors"
+	"strconv"
+	"sync/atomic"
 
 	"github.com/gsoultan/storm/v2/runtime"
 )
 
-// Tx is a transaction: one mirror, its statements seeing each other's
-// writes, written back to Cassandra as one logged batch at Commit.
+// ErrNoRollback is what rolling back a unit of work that already wrote
+// reports: Cassandra cannot take a write back.
+var ErrNoRollback = errors.New("cqldrv: Cassandra has no transactions; the writes already made stand")
+
+// Tx is the unit of work StartTx returns. Its writes are made as they run.
 type Tx struct {
-	p    *Pool
-	m    *mirror
-	mu   sync.Mutex
-	done bool
+	p      *Pool
+	writes atomic.Int64
+	done   atomic.Bool
 }
 
 var _ runtime.Tx = (*Tx)(nil)
 
-func (t *Tx) lock() bool {
-	t.mu.Lock()
-	if t.done {
-		t.mu.Unlock()
-		return false
-	}
-	return true
-}
-
-// Query runs a read in the transaction.
+// Query runs a read.
 func (t *Tx) Query(ctx context.Context, q string, args []any) (runtime.Rows, error) {
-	if !t.lock() {
+	if t.done.Load() {
 		return nil, runtime.ErrTxDone
 	}
-	defer t.mu.Unlock()
-	return t.p.query(ctx, t.m, q, args, false)
+	return t.p.query(ctx, q, args)
 }
 
-// Exec runs a write in the transaction.
+// Exec runs a write, now.
 func (t *Tx) Exec(ctx context.Context, q string, args []any) (int64, error) {
-	if !t.lock() {
+	if t.done.Load() {
 		return 0, runtime.ErrTxDone
 	}
-	defer t.mu.Unlock()
-	return t.p.exec(ctx, t.m, q, args, false)
+	n, err := t.p.exec(ctx, q, args)
+	if n > 0 {
+		t.writes.Add(1)
+	}
+	return n, err
 }
 
-// CopyFrom loads rows in the transaction.
+// CopyFrom loads rows, now.
 func (t *Tx) CopyFrom(ctx context.Context, table string, cols []string, src runtime.CopySource) (int64, error) {
-	if !t.lock() {
+	if t.done.Load() {
 		return 0, runtime.ErrTxDone
 	}
-	defer t.mu.Unlock()
-	return t.p.copyFrom(ctx, t.m, table, cols, src, false)
+	n, err := t.p.copyFrom(ctx, table, cols, src)
+	if n > 0 {
+		t.writes.Add(1)
+	}
+	return n, err
 }
 
-// Batch runs each operation in the transaction, in turn.
+// Batch runs each operation, now.
 func (t *Tx) Batch(ctx context.Context, ops []runtime.BatchOp,
 	each func(i int, rows runtime.Rows, affected int64, err error) error) error {
+	if t.done.Load() {
+		return runtime.ErrTxDone
+	}
 	return batch(ctx, t, ops, each)
 }
 
-// Commit writes the transaction's changes back.
-func (t *Tx) Commit(ctx context.Context) error {
-	if !t.lock() {
+// Commit ends the unit. Every write in it was made when it was run.
+func (t *Tx) Commit(context.Context) error {
+	if !t.done.CompareAndSwap(false, true) {
 		return runtime.ErrTxDone
 	}
-	t.done = true
-	t.mu.Unlock()
-	defer t.p.put(ctx, t.m)
-	return t.p.commit(ctx, t.m)
+	return nil
 }
 
-// Rollback discards the transaction's changes: none reached Cassandra.
-func (t *Tx) Rollback(ctx context.Context) error {
-	if !t.lock() {
+// Rollback ends the unit, and reports ErrNoRollback if it wrote anything.
+func (t *Tx) Rollback(context.Context) error {
+	if !t.done.CompareAndSwap(false, true) {
 		return runtime.ErrTxDone
 	}
-	t.done = true
-	t.mu.Unlock()
-	t.p.put(ctx, t.m)
+	if n := t.writes.Load(); n > 0 {
+		return errors.Join(ErrNoRollback, errors.New(strconv.FormatInt(n, 10)+
+			" write(s) made in this unit of work were not undone"))
+	}
 	return nil
 }

@@ -8,108 +8,86 @@
 
 package cqldrv
 
-import "strings"
-
-// stmt is one CQL statement of a write-back.
+// stmt is a statement compile/cql wrote, parsed once per text.
 type stmt struct {
-	cql  string
-	args []any
+	kind  stmtKind
+	table string
+	// cols are a SELECT's columns, an INSERT's column list, or an UPDATE's
+	// assigned columns, in order.
+	cols []string
+	// sel is what a SELECT projects: its columns, or count(*) or 1.
+	sel   selKind
+	where *node
+	// order is the ORDER BY terms: the expression, descending, nulls first.
+	order  []*node
+	desc   []bool
+	nulls  []bool
+	limit  *node
+	offset *node
+	// rows are an INSERT's VALUES; sets an UPDATE's assigned values, one per
+	// column of cols.
+	rows [][]*node
+	sets []*node
 }
 
-// tablesIn lists the catalogue tables a statement names, quoted or bare —
-// storm quotes every identifier it writes, and a hand-written statement may
-// not. A column or a word that shares a table's name loads that table too,
-// which costs a read and changes no answer.
-func tablesIn(q string, known map[string]*table) []string {
-	seen := map[string]bool{}
-	var out []string
-	add := func(name string) {
-		if _, ok := known[name]; !ok {
-			// SQLite matches an identifier without regard to ASCII case.
-			for k := range known {
-				if strings.EqualFold(k, name) {
-					name, ok = k, true
-					break
-				}
-			}
-			if !ok {
-				return
-			}
-		}
-		if !seen[name] {
-			seen[name] = true
-			out = append(out, name)
-		}
+type stmtKind uint8
+
+const (
+	kSelect stmtKind = iota
+	kInsert
+	kUpdate
+	kDelete
+)
+
+type selKind uint8
+
+const (
+	selCols selKind = iota
+	selCount
+	selOne
+)
+
+// clone copies st with every expression copied, so binding one copy's
+// columns leaves the others alone.
+func (st *stmt) clone() *stmt {
+	c := *st
+	c.where, c.limit, c.offset = cloneNode(st.where), cloneNode(st.limit), cloneNode(st.offset)
+	c.order = cloneNodes(st.order)
+	c.sets = cloneNodes(st.sets)
+	c.rows = make([][]*node, len(st.rows))
+	for i, r := range st.rows {
+		c.rows[i] = cloneNodes(r)
 	}
-	for i := 0; i < len(q); i++ {
-		switch c := q[i]; {
-		case c == '\'':
-			i = skipQuoted(q, i)
-		case c == '"' || c == '`':
-			j := skipQuoted(q, i)
-			if j >= len(q) {
-				return out
-			}
-			add(strings.ReplaceAll(q[i+1:j], string([]byte{c, c}), string(c)))
-			i = j
-		case c == '[':
-			j := strings.IndexByte(q[i:], ']')
-			if j < 0 {
-				return out
-			}
-			add(q[i+1 : i+j])
-			i += j
-		case isWord(c) && (i == 0 || !isWord(q[i-1])):
-			j := i
-			for j < len(q) && isWord(q[j]) {
-				j++
-			}
-			add(q[i:j])
-			i = j - 1
-		}
+	return &c
+}
+
+// nodes are every expression of st.
+func (st *stmt) nodes() []*node {
+	out := []*node{st.where, st.limit, st.offset}
+	out = append(out, st.order...)
+	out = append(out, st.sets...)
+	for _, r := range st.rows {
+		out = append(out, r...)
 	}
 	return out
 }
 
-// skipQuoted is the index of the quote closing the run that opens at i, a
-// doubled quote being one character of it.
-func skipQuoted(q string, i int) int {
-	c := q[i]
-	for j := i + 1; j < len(q); j++ {
-		if q[j] == c {
-			if j+1 < len(q) && q[j+1] == c {
-				j++
-				continue
-			}
-			return j
-		}
+func cloneNode(n *node) *node {
+	if n == nil {
+		return nil
 	}
-	return len(q)
+	c := *n
+	c.kids = cloneNodes(n.kids)
+	return &c
 }
 
-// writes reports whether a statement changes rows: whether INSERT, UPDATE,
-// DELETE or REPLACE appears in it as a word, outside quotes. A read in
-// SQLite has no other place to say one.
-func writes(q string) bool {
-	for i := 0; i < len(q); i++ {
-		switch c := q[i]; {
-		case c == '\'' || c == '"':
-			i = skipQuoted(q, i)
-		case isWord(c) && (i == 0 || !isWord(q[i-1])):
-			j := i
-			for j < len(q) && isWord(q[j]) {
-				j++
-			}
-			switch strings.ToUpper(q[i:j]) {
-			case "INSERT", "UPDATE", "DELETE", "REPLACE":
-				return true
-			}
-			i = j - 1
-		}
+func cloneNodes(ns []*node) []*node {
+	if ns == nil {
+		return nil
 	}
-	return false
-}
-
-func isWord(c byte) bool {
-	return c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+	out := make([]*node, len(ns))
+	for i, n := range ns {
+		out[i] = cloneNode(n)
+	}
+	return out
 }

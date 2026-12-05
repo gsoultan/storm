@@ -1,0 +1,123 @@
+// Copyright (c) 2026 Gembit Soultan Shirazi
+// SPDX-License-Identifier: MIT
+//
+// This file is part of storm, a compile-time ORM for PostgreSQL and Go,
+// created and owned by Gembit Soultan Shirazi.
+// Use of this source code is governed by the MIT License that can be
+// found in the LICENSE file at the root of this repository.
+
+package cqlddl
+
+import (
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/gsoultan/storm/v2/compile/liteddl"
+	"github.com/gsoultan/storm/v2/schema"
+)
+
+// Check reports everything in s that Cassandra cannot hold, or that storm does
+// not generate for it yet, every reason at once, or nil.
+//
+// Values are bound and stored as runtime/sqlitedrv binds them, so a column
+// type SQLite cannot hold — an array, a range, a numeric wider than fifteen
+// digits — is refused for the reason compile/liteddl gives.
+//
+// Not generated yet, each refused naming the construct: joins, unions,
+// aggregates, fetch plans, relations and the predicates they bring, arcs,
+// recursion, CHECK constraints, generated columns, a unique key over an
+// expression or with a WHERE of the model's own, ON UPDATE actions, row locks
+// and the claim, counter steps and INSERT … SELECT.
+func Check(s *schema.Schema) error {
+	var problems []string
+	if err := liteddl.Check(s); err != nil {
+		for _, line := range strings.Split(err.Error(), "\n")[1:] {
+			if line != "" {
+				problems = append(problems, line)
+			}
+		}
+	}
+	later := func(t *schema.Table, what string) {
+		problems = append(problems, fmt.Sprintf("  %s%s: %s is not generated for Cassandra yet", at(t.Pos), t.Name, what))
+	}
+	if len(s.Unions) > 0 {
+		problems = append(problems, "  the model declares a union, which is not generated for Cassandra yet")
+	}
+	for _, t := range s.Tables {
+		for what, used := range map[string]bool{
+			"a join": len(t.Joins) > 0, "an aggregate": len(t.Aggregates) > 0,
+			"a fetch plan": len(t.Plans) > 0, "a relation": len(t.Relations) > 0,
+			"a polymorphic reference": len(t.Arcs) > 0 || len(t.AnyRefs) > 0,
+			"a projection":            len(t.Projections) > 0, "a CHECK constraint": len(t.Checks) > 0,
+			"Takes":   t.Takes,
+			"Tallies": t.Tallies, "InsertSelect": len(t.InsertSelects) > 0, "a probe": len(t.Probes) > 0,
+			"a full-text match": len(t.Matches) > 0, "Lockable": t.Lockable, "Turns": t.Turns != "",
+			"a shard key": t.ShardKey != "",
+		} {
+			if used {
+				later(t, what)
+			}
+		}
+		for _, c := range t.Columns {
+			if c.Generated != "" {
+				later(t, "generated column "+c.Name)
+			}
+			if _, ok := Default(c); !ok {
+				problems = append(problems, "  "+at(c.Pos)+errDefault(t, c).Error())
+			}
+		}
+		for _, u := range t.Uniques {
+			for _, c := range u.Columns {
+				if t.Column(c) == nil {
+					later(t, "unique key "+u.Name+" over an expression")
+					break
+				}
+			}
+		}
+		for _, ix := range t.Indexes {
+			if !ix.Unique {
+				continue
+			}
+			if ix.Where != "" && ix.LiveCol == "" {
+				later(t, "unique index "+t.IndexName(ix)+" with a WHERE")
+			}
+			for _, c := range ix.Columns {
+				if c.Expr {
+					later(t, "unique index "+t.IndexName(ix)+" over an expression")
+					break
+				}
+			}
+		}
+		for _, fk := range t.ForeignKeys {
+			if fk.OnDelete == schema.SetDefault {
+				later(t, fk.Name+"'s ON DELETE SET DEFAULT")
+			}
+			if fk.OnUpdate != schema.NoAction && fk.OnUpdate != schema.Restrict {
+				later(t, fk.Name+"'s ON UPDATE action")
+			}
+			if fk.Deferrable {
+				later(t, "deferrable foreign key "+fk.Name)
+			}
+		}
+	}
+	if len(problems) == 0 {
+		return nil
+	}
+	sort.Strings(problems)
+	return errors.New("cqlddl: the schema uses what storm's Cassandra back end cannot hold:\n" +
+		strings.Join(problems, "\n"))
+}
+
+func errDefault(t *schema.Table, c *schema.Column) error {
+	return fmt.Errorf("%s.%s: default %s is not a constant, now() or a uuid, which is all cqldrv evaluates",
+		t.Name, c.Name, c.Default)
+}
+
+func at(pos string) string {
+	if pos == "" {
+		return ""
+	}
+	return pos + ": "
+}

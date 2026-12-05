@@ -10,8 +10,7 @@ package cqldrv
 
 import "github.com/gsoultan/storm/v2/runtime"
 
-// rows is a result read whole out of the mirror, so the mirror can be
-// emptied, or its changes written, before the caller reads it.
+// rows is a result held whole: it was filtered, ordered and cut here.
 type rows struct {
 	vals [][]any
 	i    int
@@ -36,18 +35,3 @@ func (r *rows) Values() []any { return r.vals[r.i-1] }
 func (*rows) Close() {}
 
 func (*rows) Err() error { return nil }
-
-// drain reads a result into rows and closes it.
-func drain(src runtime.Rows) (*rows, error) {
-	defer src.Close()
-	vr, ok := src.(runtime.ValueRows)
-	if !ok {
-		return nil, runtime.ErrByteRows
-	}
-	out := &rows{}
-	for src.Next() {
-		v := vr.Values()
-		out.vals = append(out.vals, append([]any(nil), v...))
-	}
-	return out, src.Err()
-}

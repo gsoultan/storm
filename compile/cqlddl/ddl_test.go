@@ -53,9 +53,9 @@ func TestStatements(t *testing.T) {
 		t.Errorf("got\n%s\nwant\n%s", sts[3], want)
 	}
 	for _, w := range []string{
-		`INSERT INTO "_storm_schema" ("tbl", "ord", "ddl", "cols", "kinds", "pk") VALUES ('it''s', 1, ['CREATE TABLE "it''s" (`,
-		`REFERENCES "authors"`,
-		`['a', 'b', 'c', 'ok', 'p', 'f', 'raw', 'at', 'm', 'author'], ['bigint', 'int', 'smallint', 'bool', 'double', 'double', 'blob', 'text', 'text', 'uuid'], ['a', 'b'])`,
+		`INSERT INTO "_storm_schema" ("tbl", "ord", "spec") VALUES ('it''s', 1, '{"cols":[{"default":"","kind":"bigint","name":"a","notnull":true},`,
+		`{"default":"","kind":"boolean","name":"ok","notnull":false}`,
+		`"fks":[{"cols":["author"],"del":"NO ACTION","name":"fk","ref":"authors","refcols":["id"]}],"pk":["a","b"],"uniques":[]}')`,
 	} {
 		if !strings.Contains(sts[4], w) {
 			t.Errorf("%s\nlacks %s", sts[4], w)
@@ -80,5 +80,84 @@ func TestRefusals(t *testing.T) {
 	}
 	if k := cqlddl.Kind(&schema.Column{Type: schema.Type{Name: schema.TypeInt4, Array: true}}); k != cqlddl.KindText {
 		t.Error(k)
+	}
+	id := col("id", schema.TypeUUID, true)
+	later := &schema.Schema{
+		Unions: []*schema.Union{{Name: "u"}},
+		Tables: []*schema.Table{{
+			Name: "t", PrimaryKey: []string{"id"}, Takes: true, Lockable: true,
+			Columns: []*schema.Column{id,
+				{Name: "g", Type: schema.Type{Name: schema.TypeInt4}, Generated: "1"},
+				{Name: "d", Type: schema.Type{Name: schema.TypeInt4}, Default: "random()"}},
+			Joins:   []*schema.Join{{Name: "j"}},
+			Checks:  []*schema.Check{{Name: "ck", Expr: "1 = 1"}},
+			Uniques: []*schema.Unique{{Name: "uq", Columns: []string{"lower(x)"}}},
+			Indexes: []*schema.Index{
+				{Name: "ix_w", Unique: true, Where: "g > 0", Columns: []schema.IndexColumn{{Name: "g"}}},
+				{Name: "ix_e", Unique: true, Columns: []schema.IndexColumn{{Name: "lower(x)", Expr: true}}},
+				{Name: "ix_plain", Columns: []schema.IndexColumn{{Name: "g"}}},
+			},
+			ForeignKeys: []*schema.ForeignKey{
+				{Name: "fk_d", Columns: []string{"id"}, RefTable: "t", RefColumns: []string{"id"}, OnDelete: schema.SetDefault},
+				{Name: "fk_u", Columns: []string{"id"}, RefTable: "t", RefColumns: []string{"id"}, OnUpdate: schema.Cascade, Deferrable: true},
+			},
+		}},
+	}
+	err := cqlddl.Check(later)
+	if err == nil {
+		t.Fatal("accepted")
+	}
+	for _, want := range []string{
+		"a union", "a join is not", "a CHECK constraint", "Takes", "Lockable", "generated column g",
+		"default random()", "unique key uq over an expression", "unique index ix_w with a WHERE",
+		"unique index ix_e over an expression", "fk_d's ON DELETE SET DEFAULT", "fk_u's ON UPDATE action",
+		"deferrable foreign key fk_u",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("missing %q in\n%v", want, err)
+		}
+	}
+}
+
+func TestSpecRecordsTheRules(t *testing.T) {
+	tb := &schema.Table{Name: "posts", PrimaryKey: []string{"id"},
+		Columns: []*schema.Column{
+			{Name: "id", Type: schema.Type{Name: schema.TypeUUID}, NotNull: true, Default: "uuidv7()"},
+			{Name: "slug", Type: schema.Type{Name: schema.TypeText}, Default: "'x'::text"},
+			{Name: "n", Type: schema.Type{Name: schema.TypeInt4}, Default: "0"},
+			{Name: "at", Type: schema.Type{Name: schema.TypeTimestamptz}, Default: "now()"},
+			{Name: "ok", Type: schema.Type{Name: schema.TypeBool}, Default: "TRUE"},
+			{Name: "no", Type: schema.Type{Name: schema.TypeBool}, Default: "false"},
+			{Name: "z", Type: schema.Type{Name: schema.TypeText}, Default: "NULL"},
+			{Name: "author", Type: schema.Type{Name: schema.TypeUUID}},
+			{Name: "gone", Type: schema.Type{Name: schema.TypeTimestamptz}},
+		},
+		Uniques: []*schema.Unique{{Name: "uq_slug", Columns: []string{"slug"}}},
+		Indexes: []*schema.Index{{Name: "ix_live", Unique: true, LiveCol: "gone", NullsNotDistinct: true,
+			Columns: []schema.IndexColumn{{Name: "n"}}}},
+		ForeignKeys: []*schema.ForeignKey{
+			{Name: "a", Columns: []string{"author"}, RefTable: "posts", RefColumns: []string{"id"}, OnDelete: schema.Cascade},
+			{Name: "b", Columns: []string{"author"}, RefTable: "posts", RefColumns: []string{"id"}, OnDelete: schema.SetNull},
+			{Name: "c", Columns: []string{"author"}, RefTable: "posts", RefColumns: []string{"id"}, OnDelete: schema.Restrict},
+		},
+	}
+	got, err := cqlddl.Spec(tb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`{"default":"uuid()","kind":"uuid","name":"id","notnull":true}`, `"default":"'x'"`, `"default":"0"`,
+		`"default":"now()"`, `"default":"TRUE"`, `"default":"FALSE"`, `{"default":"","kind":"text","name":"z"`,
+		`{"cols":["slug"],"live":"","name":"uq_slug","nnd":false}`,
+		`{"cols":["n"],"live":"gone","name":"ix_live","nnd":true}`,
+		`"del":"CASCADE"`, `"del":"SET NULL"`, `"del":"RESTRICT"`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("%s\nlacks %s", got, want)
+		}
+	}
+	if _, err := cqlddl.Spec(&schema.Table{Name: "x", Columns: []*schema.Column{
+		{Name: "d", Type: schema.Type{Name: schema.TypeText}, Default: "'a' || 'b'"}}}); err == nil {
+		t.Error("an expression default was recorded")
 	}
 }

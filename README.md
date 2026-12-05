@@ -149,15 +149,17 @@ and upserts are not generated.
 [docs/DIALECTS.md](docs/DIALECTS.md#what-differs-on-clickhouse-and-why) lists
 what differs, and where each emulation stops.
 
-**Cassandra and ScyllaDB run SQLite's SQL.** `storm generate -dialect
-cassandra` emits the SQLite package unchanged, and
-`runtime/caduceusdrv/cqldrv` runs each statement in an in-memory SQLite
-mirror of the tables it names, read from Cassandra through caduceus, then
-writes what changed back as one logged batch. Joins, aggregates, upserts,
-unique and foreign keys and transactions with rollback all work, because
-SQLite is doing them; the price is that a statement reads whole tables.
-[docs/DIALECTS.md](docs/DIALECTS.md#cassandra-and-scylladb-run-sqlites-sql)
-says what that costs.
+**Cassandra and ScyllaDB run native CQL.** `storm generate -dialect
+cassandra` emits the table API over `runtime/caduceusdrv/cqldrv`, which runs
+each statement as CQL through caduceus: a read that names the whole primary
+key reads those partitions, any other read is a scan filtered at the server
+and finished on the client, and every insert, update and delete is a
+lightweight transaction. Unique and foreign keys, defaults and `ON DELETE`
+are held by the driver from the rules `storm ddl -dialect cassandra` records.
+Joins, aggregates, unions and `CHECK` are refused by name for now; they are
+being added in stages.
+[docs/DIALECTS.md](docs/DIALECTS.md#cassandra-and-scylladb-run-native-cql)
+says what works and what each read costs.
 
 **MongoDB is a back end, not a dialect**
 ([ADR-0004](docs/adr/0004-mongodb-as-backend.md)), and unreleased.

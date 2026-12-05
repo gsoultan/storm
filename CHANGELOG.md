@@ -65,24 +65,26 @@ Each fix ships a test that fails before it and passes after.
 ### Added: Cassandra and ScyllaDB as a target
 
 `storm generate -dialect cassandra` (also `scylla`), `storm ddl` and
-`storm portable`. The generated package is SQLite's, byte for byte.
-`runtime/caduceusdrv/cqldrv` runs each statement in an in-memory SQLite
-mirror (the SQLite driver is the program's): the tables it names, and for a
-write every table a foreign key joins to them, are read from Cassandra
-through caduceus; SQLite runs the statement; what changed is written back as
-upserts and deletes by primary key in one LOGGED BATCH. `compile/cqlddl`
-writes the CQL tables and records the mirror's DDL in a `_storm_schema`
-table. The relation and soft-delete fixtures pass against Cassandra 5.0 and
-ScyllaDB 2025.1, held there by a new CI job (`scripts/check/cassandra.sh`,
-module `internal/cassandracheck`).
+`storm portable`. A generated package sends `compile/cql`'s statements and
+`runtime/caduceusdrv/cqldrv` runs them as native CQL through caduceus: a
+read that pins the whole primary key reads those partitions; any other read
+is a scan, filtered at the server where a column is set equal to one value
+and finished in the driver (the rest of the WHERE, ordering, paging, counts).
+Inserts are `IF NOT EXISTS`; updates and deletes read their rows, then write
+each as a lightweight transaction conditioned on what was read.
+`compile/cqlddl` writes the CQL tables and records each table's NOT NULL
+columns, defaults, unique and foreign keys in `_storm_schema`, and the driver
+holds every write to them, `ON DELETE` included. The adapter's contract and a
+generated package's reads and writes pass against Cassandra 5.0 and ScyllaDB
+2025.1, held there by a new CI job (`scripts/check/cassandra.sh`).
 
-- **Works, because SQLite does it:** joins, aggregates, windows, recursion,
-  unions, upserts, `RETURNING`, unique and foreign keys, `CHECK`, `ON DELETE`
-  and transactions (`Rollback` discards; `Commit` writes one batch).
-- **Costs:** a statement reads whole tables, so large tables are slow; a
-  change of more than 100 rows is several batches and not atomic; nothing is
-  locked in Cassandra, so concurrent writers to one row resolve last writer
-  wins.
+- **Not generated yet, refused by name:** joins, relations and fetch plans,
+  aggregates, unions, recursion, projections, arcs, `CHECK`, generated
+  columns, row locks, upserts and `RETURNING`. They are being added in stages.
+- **Limits:** a scan costs the rows the server filter lets through; a
+  statement over several rows is atomic per row, not as a whole; unique and
+  foreign-key checks are not locked against a concurrent writer; `StartTx` is
+  a unit of work, and `Rollback` after a write returns `cqldrv.ErrNoRollback`.
 
 ### Added: ClickHouse as a target
 

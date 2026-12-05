@@ -9,298 +9,161 @@
 // Package cqldrv is the Cassandra and ScyllaDB port: runtime.DB over a
 // caduceus cassandra.Session.
 //
-// A package generated for -dialect cassandra is SQLite's, statement for
-// statement. Cassandra cannot answer it — no joins, no aggregates over
-// arbitrary columns, no subqueries, no unique or foreign keys, no
-// transactions — so this adapter does not ask it to. Each statement runs in
-// a MIRROR: an in-memory SQLite database, built from the DDL compile/cqlddl
-// recorded in the keyspace, into which the tables the statement names are
-// read whole from Cassandra. SQLite answers; what the statement changed is
-// written back. Cassandra stores, SQLite computes, and every answer is the
-// one the SQLite target gives, because it is SQLite giving it.
-//
-// THE SQLITE DRIVER IS YOURS, as on the SQLite target: storm imports none.
-// NewPool takes an Opener that opens an empty in-memory database:
-//
-//	import _ "modernc.org/sqlite"
-//
 //	s, err := cassandra.Connect(ctx, "cassandra://db:9042/shop")
-//	pool, err := cqldrv.NewPool(ctx, s, func() (*sql.DB, error) {
-//		return sql.Open("sqlite", ":memory:")
-//	})
+//	pool, err := cqldrv.NewPool(ctx, s)
 //
-// What that costs, and what it buys:
+// A package generated for -dialect cassandra sends the statements
+// compile/cql writes, and this adapter runs them as CQL. What a statement
+// asks that CQL can answer goes to the server as written; what it cannot is
+// finished here, over the rows the server returned:
 //
-//   - Reads are whole tables. A statement reads every row of every table it
-//     names, and a write every row of every table a foreign key joins to
-//     one it names — that is what lets a unique key, a foreign key, a
-//     cascade or an aggregate be checked as SQLite checks it. A model of
-//     small tables is served well; a large one is served slowly, and the
-//     cost is linear in what the statement names, not in what it returns.
-//   - Writes are one logged batch. What a statement, or a transaction,
-//     changed is written as upserts and deletes by primary key in a single
-//     LOGGED BATCH, which Cassandra applies all or nothing. A change too
-//     large for one batch (maxBatch statements) is written as several, and
-//     is then not atomic.
-//   - Transactions are real, up to Cassandra. StartTx pins a mirror:
-//     statements see each other's writes, Rollback discards them, and
-//     Commit writes them as one batch. Nothing is locked in Cassandra, so a
-//     write made elsewhere between a transaction's first read and its
-//     commit is overwritten, row by row, by the commit: the last writer wins.
-//   - CopyFrom is multi-row INSERTs into the mirror, then one write-back.
-//   - Batch is its statements in turn.
+//   - Reads. A WHERE that names every primary key column — by =, or by IN —
+//     reads those partitions and nothing else, one keyed SELECT each. Any
+//     other WHERE is a scan: the columns it sets equal to one value are
+//     filtered at the server (ALLOW FILTERING), and the rest of the WHERE,
+//     the ORDER BY, the OFFSET and the LIMIT are applied here. A scan reads
+//     every row the server filter lets through, so a model read mostly by
+//     key is served well, and one read by other columns is served as a scan
+//     of what those columns select.
+//   - Writes. An INSERT is a lightweight transaction, IF NOT EXISTS, so a
+//     duplicate key is refused as runtime.ErrUniqueViolation rather than
+//     overwriting a row. An UPDATE or DELETE reads the rows its WHERE
+//     matches, then writes each by its key as a lightweight transaction
+//     conditioned on the row still holding what was read in every column the
+//     statement reads or writes; a row another writer changed in between is
+//     read again, and written if it still matches. Each row is atomic; a
+//     statement over several rows is not.
+//   - Rules. compile/cqlddl records each table's NOT NULL columns, defaults,
+//     unique keys and foreign keys in the keyspace, and every write is held
+//     to them here: a unique key is looked up before a row takes it, a
+//     foreign key's parent before a row points at it, and a DELETE performs
+//     each referencing key's ON DELETE action. Those checks read before they
+//     write, and nothing locks between the two: two writers racing for the
+//     same unique value can both win. The primary key alone is enforced by
+//     the server.
+//   - Transactions. There are none. StartTx is a unit of work whose writes
+//     are made as they are run; Rollback after a write reports ErrNoRollback.
+//   - CopyFrom is one insert per row; Batch is its operations in turn.
+//
+// Values are held as runtime/sqlitedrv binds them — a time is fixed-width
+// UTC text, so text order is time order — and the generated package's
+// decoders are SQLite's.
 package cqldrv
 
 import (
 	"context"
-	"database/sql"
-	"fmt"
+	"errors"
 	"sync"
 
 	"github.com/gsoultan/caduceus/cassandra"
 	"github.com/gsoultan/storm/v2/runtime"
-	"github.com/gsoultan/storm/v2/runtime/sqlitedrv"
 )
-
-// Opener opens an empty in-memory SQLite database for a mirror. It is called
-// once per mirror; each must be a database of its own.
-type Opener func() (*sql.DB, error)
-
-// maxBatch caps the statements in one logged batch, under Cassandra's
-// default batch_size_fail_threshold for rows of a few hundred bytes.
-const maxBatch = 100
-
-// maxIdle is how many emptied mirrors a pool keeps for reuse.
-const maxIdle = 4
 
 // Pool is runtime.DB over a Cassandra session.
 type Pool struct {
-	s      *cassandra.Session
-	open   Opener
-	mu     sync.Mutex
-	tables map[string]*table
-	order  []*table
-	idle   []*mirror
-	// gen counts catalogue reads; a mirror built from an older one is
-	// closed rather than reused.
-	gen int
+	s *cassandra.Session
+
+	mu    sync.RWMutex
+	cat   map[string]*table
+	stmts map[string]*stmt // bound to cat, by text
 }
 
 var _ runtime.DB = (*Pool)(nil)
 
-// NewPool reads the keyspace's catalogue and returns a pool over s.
-func NewPool(ctx context.Context, s *cassandra.Session, open Opener) (*Pool, error) {
-	p := &Pool{s: s, open: open}
-	return p, p.Refresh(ctx)
+// NewPool reads the keyspace's _storm_schema and returns a pool over s.
+func NewPool(ctx context.Context, s *cassandra.Session) (*Pool, error) {
+	p := &Pool{s: s}
+	if err := p.Refresh(ctx); err != nil {
+		return nil, err
+	}
+	return p, nil
 }
 
-// Refresh reads the catalogue again, after DDL. Mirrors built for the old
-// one are dropped.
+// Refresh reads _storm_schema again, after a migration changed it.
 func (p *Pool) Refresh(ctx context.Context) error {
-	byName, ordered, err := loadCatalog(ctx, p.s)
+	cat, err := loadCatalog(ctx, p.s)
 	if err != nil {
 		return err
 	}
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.tables, p.order = byName, ordered
-	p.gen++
-	for _, m := range p.idle {
-		m.close()
-	}
-	p.idle = nil
+	p.cat, p.stmts = cat, map[string]*stmt{}
+	p.mu.Unlock()
 	return nil
 }
 
-// Session is the session the pool reads and writes through.
+// Session is the session the pool runs on.
 func (p *Pool) Session() *cassandra.Session { return p.s }
 
-func (p *Pool) get(ctx context.Context) (*mirror, error) {
-	p.mu.Lock()
-	if n := len(p.idle); n > 0 {
-		m := p.idle[n-1]
-		p.idle = p.idle[:n-1]
-		p.mu.Unlock()
-		return m, nil
+func (p *Pool) table(_ context.Context, name string) (*table, error) {
+	p.mu.RLock()
+	t := p.cat[name]
+	p.mu.RUnlock()
+	if t == nil {
+		return nil, errors.New("cqldrv: _storm_schema holds no table " + name + "; apply storm's DDL, then Refresh")
 	}
-	order, gen := p.order, p.gen
+	return t, nil
+}
+
+// bound is q parsed and bound to its table.
+func (p *Pool) bound(ctx context.Context, q string) (*stmt, *table, error) {
+	p.mu.RLock()
+	st := p.stmts[q]
+	p.mu.RUnlock()
+	if st != nil {
+		t, err := p.table(ctx, st.table)
+		return st, t, err
+	}
+	parsed, err := parseCached(q)
+	if err != nil {
+		return nil, nil, err
+	}
+	t, err := p.table(ctx, parsed.table)
+	if err != nil {
+		return nil, nil, err
+	}
+	st = parsed.clone()
+	for _, n := range st.nodes() {
+		if err := bindCols(n, t); err != nil {
+			return nil, nil, err
+		}
+	}
+	for _, c := range st.cols {
+		if _, ok := t.index[c]; !ok {
+			return nil, nil, errors.New("cqldrv: " + t.name + " has no column " + c)
+		}
+	}
+	p.mu.Lock()
+	if len(p.stmts) >= parsedCap {
+		p.stmts = map[string]*stmt{}
+	}
+	p.stmts[q] = st
 	p.mu.Unlock()
-	m, err := newMirror(ctx, p.open, order)
-	if m != nil {
-		m.gen = gen
-	}
-	return m, err
+	return st, t, nil
 }
 
-func (p *Pool) put(ctx context.Context, m *mirror) {
-	if err := m.reset(ctx); err != nil {
-		m.close()
-		return
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if m.gen == p.gen && len(p.idle) < maxIdle {
-		p.idle = append(p.idle, m)
-		return
-	}
-	m.close()
-}
-
-// prepare loads what q needs into m: the tables it names and, when it
-// writes, every table a foreign key joins to those, transitively.
-func (p *Pool) prepare(ctx context.Context, m *mirror, q string) (bool, error) {
-	p.mu.Lock()
-	tables := p.tables
-	p.mu.Unlock()
-	write := writes(q)
-	need := tablesIn(q, tables)
-	if write {
-		seen := map[string]bool{}
-		for _, n := range need {
-			seen[n] = true
-		}
-		for i := 0; i < len(need); i++ {
-			for _, near := range tables[need[i]].near {
-				if !seen[near] {
-					seen[near] = true
-					need = append(need, near)
-				}
-			}
-		}
-	}
-	for _, n := range need {
-		if err := m.load(ctx, p.s, tables[n]); err != nil {
-			return false, err
-		}
-	}
-	return write, nil
-}
-
-// commit writes what the mirror changed since it was read.
-func (p *Pool) commit(ctx context.Context, m *mirror) error {
-	p.mu.Lock()
-	tables := p.tables
-	p.mu.Unlock()
-	sts, err := m.changes(ctx, tables)
-	if err != nil {
-		return err
-	}
-	for len(sts) > 0 {
-		n := min(len(sts), maxBatch)
-		b := &cassandra.Batch{Type: cassandra.LoggedBatch}
-		for _, st := range sts[:n] {
-			b.Add(st.cql, st.args...)
-		}
-		if err := p.s.ExecBatch(ctx, b); err != nil {
-			return fmt.Errorf("cqldrv: writing the mirror's changes back: %w", err)
-		}
-		sts = sts[n:]
-	}
-	return nil
-}
-
-// query runs a read, or a write that returns rows, in m.
-func (p *Pool) query(ctx context.Context, m *mirror, q string, args []any, flush bool) (runtime.Rows, error) {
-	write, err := p.prepare(ctx, m, q)
-	if err != nil {
-		return nil, err
-	}
-	src, err := sqlitedrv.New(m.c).Query(ctx, q, args)
-	if err != nil {
-		return nil, err
-	}
-	r, err := drain(src)
-	if err != nil {
-		return nil, err
-	}
-	if write && flush {
-		if err := p.commit(ctx, m); err != nil {
-			return nil, err
-		}
-	}
-	return r, nil
-}
-
-// exec runs a write in m.
-func (p *Pool) exec(ctx context.Context, m *mirror, q string, args []any, flush bool) (int64, error) {
-	write, err := p.prepare(ctx, m, q)
-	if err != nil {
-		return 0, err
-	}
-	n, err := sqlitedrv.New(m.c).Exec(ctx, q, args)
-	if err != nil {
-		return 0, err
-	}
-	if write && flush {
-		if err := p.commit(ctx, m); err != nil {
-			return 0, err
-		}
-	}
-	return n, nil
-}
-
-// copyFrom loads rows into table in m.
-func (p *Pool) copyFrom(ctx context.Context, m *mirror, table string, cols []string,
-	src runtime.CopySource, flush bool) (int64, error) {
-	if _, err := p.prepare(ctx, m, "INSERT INTO "+ident(table)); err != nil {
-		return 0, err
-	}
-	n, err := sqlitedrv.New(m.c).CopyFrom(ctx, table, cols, src)
-	if err != nil {
-		return 0, err
-	}
-	if flush {
-		if err := p.commit(ctx, m); err != nil {
-			return 0, err
-		}
-	}
-	return n, nil
-}
-
-// Query runs a read, or a write that returns rows, in a mirror of its own.
+// Query runs a read.
 func (p *Pool) Query(ctx context.Context, q string, args []any) (runtime.Rows, error) {
-	m, err := p.get(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer p.put(ctx, m)
-	return p.query(ctx, m, q, args, true)
+	return p.query(ctx, q, args)
 }
 
-// Exec runs a write in a mirror of its own, and writes its changes back.
+// Exec runs a write and reports the rows it changed.
 func (p *Pool) Exec(ctx context.Context, q string, args []any) (int64, error) {
-	m, err := p.get(ctx)
-	if err != nil {
-		return 0, err
-	}
-	defer p.put(ctx, m)
-	return p.exec(ctx, m, q, args, true)
+	return p.exec(ctx, q, args)
 }
 
-// CopyFrom loads rows, then writes them back.
+// CopyFrom inserts rows one at a time.
 func (p *Pool) CopyFrom(ctx context.Context, table string, cols []string, src runtime.CopySource) (int64, error) {
-	m, err := p.get(ctx)
-	if err != nil {
-		return 0, err
-	}
-	defer p.put(ctx, m)
-	return p.copyFrom(ctx, m, table, cols, src, true)
+	return p.copyFrom(ctx, table, cols, src)
 }
 
-// Batch runs each operation in turn, each with its own write-back.
+// Batch runs each operation in turn.
 func (p *Pool) Batch(ctx context.Context, ops []runtime.BatchOp,
 	each func(i int, rows runtime.Rows, affected int64, err error) error) error {
 	return batch(ctx, p, ops, each)
 }
 
-// StartTx starts a transaction: a mirror of its own, written back at Commit.
-func (p *Pool) StartTx(ctx context.Context) (runtime.Tx, error) {
-	m, err := p.get(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return &Tx{p: p, m: m}, nil
-}
+// StartTx starts a unit of work; see Tx.
+func (p *Pool) StartTx(context.Context) (runtime.Tx, error) { return &Tx{p: p}, nil }
 
 // batch runs ops through e in turn.
 func batch(ctx context.Context, e runtime.Executor, ops []runtime.BatchOp,

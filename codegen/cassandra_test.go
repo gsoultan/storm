@@ -9,41 +9,79 @@
 package codegen_test
 
 import (
-	"bytes"
+	"strings"
 	"testing"
 
-	"github.com/gsoultan/storm/v2"
 	"github.com/gsoultan/storm/v2/codegen"
+	"github.com/gsoultan/storm/v2/compile/cqlddl"
+	"github.com/gsoultan/storm/v2/schema"
 )
 
-// A Cassandra package IS SQLite's: runtime/caduceusdrv/cqldrv runs it in a
-// SQLite mirror, so any byte that differed would be a statement SQLite was
-// never tested with.
-func TestCassandraGeneratesSQLitesPackage(t *testing.T) {
+// cqlModel is what compile/cqlddl accepts today: keys, uniques, foreign keys,
+// soft delete, a version, a counter, a document and the scalar kinds.
+func cqlModel() *schema.Schema {
+	uuid := func(n string, nn bool) *schema.Column {
+		return &schema.Column{Name: n, Type: schema.Type{Name: schema.TypeUUID}, NotNull: nn}
+	}
+	return &schema.Schema{Tables: []*schema.Table{
+		{Name: "authors", GoName: "Author", PrimaryKey: []string{"id"}, Columns: []*schema.Column{
+			{Name: "id", Type: schema.Type{Name: schema.TypeUUID}, NotNull: true, Default: "uuidv7()"},
+			{Name: "email", Type: schema.Type{Name: schema.TypeText}, NotNull: true},
+		}, Uniques: []*schema.Unique{{Name: "uq_authors_email", Columns: []string{"email"}}}},
+		{Name: "posts", GoName: "Post", PrimaryKey: []string{"id"}, SoftDelete: "deleted_at", Columns: []*schema.Column{
+			{Name: "id", Type: schema.Type{Name: schema.TypeUUID}, NotNull: true, Default: "uuidv7()"},
+			uuid("author_id", true),
+			{Name: "title", Type: schema.Type{Name: schema.TypeText}, NotNull: true},
+			{Name: "hits", Type: schema.Type{Name: schema.TypeInt8}, NotNull: true, Default: "0"},
+			{Name: "ver", Type: schema.Type{Name: schema.TypeInt8}, NotNull: true, Default: "1", Version: true},
+			{Name: "meta", Type: schema.Type{Name: schema.TypeJSONB}},
+			{Name: "at", Type: schema.Type{Name: schema.TypeTimestamptz}, NotNull: true, Default: "now()"},
+			{Name: "deleted_at", Type: schema.Type{Name: schema.TypeTimestamptz}},
+		}, ForeignKeys: []*schema.ForeignKey{{Name: "fk_posts_author", Columns: []string{"author_id"},
+			RefTable: "authors", RefColumns: []string{"id"}, OnDelete: schema.Cascade}}},
+	}}
+}
+
+// A Cassandra package sends compile/cql's statements: CQL's shape, with the
+// functions cqldrv finishes on the client, and nothing SQLite-only.
+func TestCassandraGeneratesCQL(t *testing.T) {
 	if codegen.DialectCassandra.String() != "cassandra" {
 		t.Error(codegen.DialectCassandra.String())
 	}
-	s, err := storm.Build(&tkJob{})
+	s := cqlModel()
+	if err := cqlddl.Check(s); err != nil {
+		t.Fatal(err)
+	}
+	files, err := codegen.Package(s, codegen.PackageOptions{
+		Dir: t.TempDir(), Import: "github.com/gsoultan/storm/v2", Dialect: codegen.DialectCassandra,
+		Package: "store", PackageImport: "example.com/store",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	gen := func(d codegen.Dialect) map[string][]byte {
-		files, err := codegen.Package(s, codegen.PackageOptions{
-			Dir: t.TempDir(), Import: "github.com/gsoultan/storm/v2", Dialect: d,
-			Package: "store", PackageImport: "example.com/store",
-		})
-		if err != nil {
-			t.Fatal(err)
+	var b strings.Builder
+	for _, src := range files {
+		b.Write(src)
+	}
+	src := b.String()
+	for _, want := range []string{
+		"runtime.SQLitePlaceholder",
+		`SELECT "id", "author_id", "title"`,
+		`UPDATE "posts" SET "deleted_at" = now()`,
+		`json_contains(\"meta\", ?`,
+		`starts_with(\"title\", ?`,
+		`DELETE FROM "posts"`,
+	} {
+		if !strings.Contains(src, want) {
+			t.Errorf("the Cassandra package lacks %s", want)
 		}
-		return files
 	}
-	lite, cql := gen(codegen.DialectSQLite), gen(codegen.DialectCassandra)
-	if len(lite) != len(cql) {
-		t.Fatalf("%d files for SQLite, %d for Cassandra", len(lite), len(cql))
-	}
-	for name, src := range lite {
-		if !bytes.Equal(src, cql[name]) {
-			t.Errorf("%s differs", name)
+	for _, absent := range []string{
+		"json_each", "strftime", "ON CONFLICT", "` RETURNING", "FOR UPDATE",
+		"func (q Query) ForUpdate()", "func (q Query) Take(",
+	} {
+		if strings.Contains(src, absent) {
+			t.Errorf("the Cassandra package has %s", absent)
 		}
 	}
 }

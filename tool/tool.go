@@ -1244,8 +1244,9 @@ func parseDialect(name string) (target, error) {
 			ddl:     chddl.Create,
 		}, nil
 	case "cassandra", "scylla", "scylladb", "cql":
-		// SQLite's SQL, run in a mirror over Cassandra's rows: the DDL is
-		// Cassandra's storage plus the mirror's SQLite DDL, recorded in it.
+		// compile/cql's statements, run by cqldrv: the DDL is the CQL
+		// tables plus the rules cqldrv holds every write to, recorded in
+		// _storm_schema.
 		return target{
 			dialect: codegen.DialectCassandra,
 			check:   cqlddl.Check,
@@ -1351,8 +1352,9 @@ func portable(dialect string, model *schema.Schema) error {
 		fmt.Printf("✓ %d table(s) port to %s\n", len(model.Tables), dialect)
 		return nil
 	case "cassandra", "scylla", "scylladb", "cql":
-		// SQLite's list: every statement runs in an in-memory SQLite, so
-		// what does not port is what SQLite cannot hold.
+		// What cqldrv runs today: keyed and scanned reads and writes, with
+		// unique and foreign keys held client-side. Joins, aggregates,
+		// unions and CHECK are refused by name until later stages.
 		if err := cqlddl.Check(model); err != nil {
 			return err
 		}

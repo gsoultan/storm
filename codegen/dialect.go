@@ -93,19 +93,19 @@ const (
 	// DialectClickHouse targets ClickHouse 26.8 and later, through
 	// database/sql and caduceus's driver; see compile/clickhouse.
 	DialectClickHouse
-	// DialectCassandra targets Apache Cassandra 4 and later and ScyllaDB.
+	// DialectCassandra targets Apache Cassandra 4 and later and ScyllaDB,
+	// through caduceus and runtime/caduceusdrv/cqldrv.
 	//
-	// The package generated is SQLite's, statement for statement, and so are
-	// its decoders: runtime/caduceusdrv/cqldrv runs each statement in an
-	// in-memory SQLite mirror of the rows it touches, read from Cassandra
-	// through caduceus, and writes the mirror's changes back as one logged
-	// batch. Cassandra stores; SQLite answers. Only the DDL is the target's
-	// own (compile/cqlddl).
+	// Its statements are compile/cql's: CQL's own shape, run on the server
+	// where CQL can run them — a read or write by primary key — and finished
+	// by cqldrv on the client where it cannot. Values are bound and read as
+	// runtime/sqlitedrv binds them, so its decoders are SQLite's.
 	DialectCassandra
 )
 
-// engine is the dialect whose SQL and decoders a package is generated with:
-// itself, except for a target that runs another's.
+// engine is the dialect whose value shapes, and so decoders, a package is
+// generated with: itself, except for a target that binds and reads values as
+// another does.
 func (d Dialect) engine() Dialect {
 	if d == DialectCassandra {
 		return DialectSQLite

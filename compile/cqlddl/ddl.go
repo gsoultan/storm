@@ -8,38 +8,40 @@
 
 // Package cqlddl renders a storm schema as Cassandra (and ScyllaDB) DDL.
 //
-// A package generated for Cassandra runs SQLite's SQL: runtime/caduceusdrv/cqldrv
-// loads the rows a statement touches into an in-memory SQLite database built
-// from compile/liteddl's DDL, runs the statement there, and writes what
-// changed back. So the tables here are STORAGE — one per model, keyed by the
-// model's primary key, every column in the form the mirror reads it in — and
-// every rule the model states (a unique key, a foreign key, a CHECK, a
-// default) is the mirror's to enforce, written by compile/liteddl.
+// Each model is one table, partitioned by the model's whole primary key, so a
+// read or write that names a row by its key goes to the one replica set that
+// holds it. Every column is stored as compile/cql.ColumnType says.
 //
-// The mirror's DDL travels with the data: a "_storm_schema" table holds each
-// table's SQLite statements, its columns and the kind each is stored as, so a
-// program needs the keyspace and nothing else to open a pool.
+// Cassandra enforces none of the rules a model states beyond the key, so they
+// travel with the data: a "_storm_schema" table holds one row per table — its
+// columns, their kinds, which are NOT NULL and what each defaults to, its key,
+// its unique keys and its foreign keys — and runtime/caduceusdrv/cqldrv
+// enforces them on every write. A program needs the keyspace and nothing else
+// to open a pool.
+//
+// What cqldrv cannot run yet is refused here, every reason at once, before
+// anything is written: see Check.
 package cqlddl
 
 import (
-	"fmt"
+	"encoding/json"
+	"strconv"
 	"strings"
 
-	"github.com/gsoultan/storm/v2/compile/liteddl"
+	"github.com/gsoultan/storm/v2/compile/cql"
 	"github.com/gsoultan/storm/v2/schema"
 )
 
-// SchemaTable holds the mirror's DDL, one row per table.
+// SchemaTable holds each table's rules, one row per table.
 const SchemaTable = "_storm_schema"
 
-// SchemaTableDDL creates SchemaTable.
-const SchemaTableDDL = `CREATE TABLE IF NOT EXISTS "` + SchemaTable + `" (` +
-	`"tbl" text PRIMARY KEY, "ord" int, "ddl" list<text>, "cols" list<text>, "kinds" list<text>, "pk" list<text>)`
+// SchemaTableDDL creates SchemaTable. spec is a JSON document; see Spec.
+const SchemaTableDDL = `CREATE TABLE IF NOT EXISTS "` + SchemaTable + `" ("tbl" text PRIMARY KEY, "ord" int, "spec" text)`
 
 // The kinds a column is stored as, and so converted by, in both directions.
 const (
 	KindUUID     = "uuid"
-	KindBool     = "bool"
+	KindBool     = "boolean"
 	KindSmallint = "smallint"
 	KindInt      = "int"
 	KindBigint   = "bigint"
@@ -48,91 +50,40 @@ const (
 	KindText     = "text"
 )
 
-// Ident quotes an identifier. Cassandra folds an unquoted one to lower case,
-// so every one is quoted and keeps the model's spelling.
-func Ident(s string) string { return `"` + strings.ReplaceAll(s, `"`, `""`) + `"` }
+// Ident quotes an identifier.
+func Ident(s string) string { return cql.Ident(s) }
 
 func lit(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
 
-func litList(xs []string) string {
-	q := make([]string, len(xs))
-	for i, x := range xs {
-		q[i] = lit(x)
-	}
-	return "[" + strings.Join(q, ", ") + "]"
-}
-
-// Kind is the form c is stored in: its own CQL type where SQLite holds the
-// value as that type, text where SQLite holds text — a timestamp, a date, a
-// document, an enum label — and double for a numeric, which SQLite holds as
-// a 64-bit float.
-func Kind(c *schema.Column) string {
-	if c.Type.Enum || c.Type.Array {
-		return KindText
-	}
-	switch c.Type.Name {
-	case schema.TypeUUID:
-		return KindUUID
-	case schema.TypeBool:
-		return KindBool
-	case schema.TypeInt2:
-		return KindSmallint
-	case schema.TypeInt4:
-		return KindInt
-	case schema.TypeInt8:
-		return KindBigint
-	case schema.TypeFloat4, schema.TypeFloat8, schema.TypeNumeric:
-		return KindDouble
-	case schema.TypeBytea:
-		return KindBlob
-	}
-	return KindText
-}
-
-// Check reports what Cassandra cannot hold: whatever SQLite cannot, since the
-// mirror is SQLite, and a table with no primary key, which Cassandra cannot
-// store at all.
-func Check(s *schema.Schema) error {
-	return liteddl.Check(s)
-}
+// Kind is the CQL type c is stored as.
+func Kind(c *schema.Column) string { return cql.ColumnType(c) }
 
 // Statements renders the schema: SchemaTable, then each table and the row
-// recording its mirror DDL. Every CREATE is IF NOT EXISTS and every row an
-// upsert, so applying the DDL again changes nothing.
+// recording its rules. Every CREATE is IF NOT EXISTS and every row an upsert,
+// so applying the DDL again changes nothing.
 func Statements(s *schema.Schema) ([]string, error) {
 	if err := Check(s); err != nil {
 		return nil, err
 	}
-	enums := map[string]*schema.Enum{}
-	for _, e := range s.Enums {
-		enums[e.Name] = e
-	}
 	out := []string{SchemaTableDDL}
 	for i, t := range s.Tables {
-		mirror, err := liteddl.CreateTable(t, enums)
-		if err != nil {
-			return nil, err
-		}
-		ddl := append([]string{mirror}, liteddl.Indexes(t)...)
-		cols := make([]string, len(t.Columns))
-		kinds := make([]string, len(t.Columns))
 		defs := make([]string, len(t.Columns))
 		for j, c := range t.Columns {
-			cols[j], kinds[j] = c.Name, Kind(c)
-			defs[j] = Ident(c.Name) + " " + kinds[j]
-			if kinds[j] == KindBool {
-				defs[j] = Ident(c.Name) + " boolean"
-			}
+			defs[j] = Ident(c.Name) + " " + Kind(c)
 		}
 		pk := make([]string, len(t.PrimaryKey))
 		for j, k := range t.PrimaryKey {
 			pk[j] = Ident(k)
 		}
+		spec, err := Spec(t)
+		if err != nil {
+			return nil, err
+		}
 		out = append(out,
 			"CREATE TABLE IF NOT EXISTS "+Ident(t.Name)+" ("+strings.Join(defs, ", ")+
 				", PRIMARY KEY (("+strings.Join(pk, ", ")+")))",
-			fmt.Sprintf(`INSERT INTO "%s" ("tbl", "ord", "ddl", "cols", "kinds", "pk") VALUES (%s, %d, %s, %s, %s, %s)`,
-				SchemaTable, lit(t.Name), i, litList(ddl), litList(cols), litList(kinds), litList(t.PrimaryKey)))
+			`INSERT INTO "`+SchemaTable+`" ("tbl", "ord", "spec") VALUES (`+lit(t.Name)+", "+
+				strconv.Itoa(i)+", "+lit(spec)+")")
 	}
 	return out, nil
 }
@@ -144,4 +95,94 @@ func Create(s *schema.Schema) (string, error) {
 		return "", err
 	}
 	return strings.Join(sts, ";\n") + ";\n", nil
+}
+
+// Spec is t's rules as cqldrv reads them, a JSON object with sorted keys:
+//
+//	cols     [{name, kind, notnull, default}]  default is a cql expression
+//	pk       [column]
+//	uniques  [{name, cols, live, nnd}]          live: the soft-delete column
+//	fks      [{name, cols, ref, refcols, del}]  del: the ON DELETE action
+func Spec(t *schema.Table) (string, error) {
+	cols := make([]any, len(t.Columns))
+	for i, c := range t.Columns {
+		d, ok := Default(c)
+		if !ok {
+			return "", errDefault(t, c)
+		}
+		cols[i] = map[string]any{"name": c.Name, "kind": Kind(c), "notnull": c.NotNull || isKey(t, c.Name), "default": d}
+	}
+	uniques := []any{}
+	for _, u := range t.Uniques {
+		uniques = append(uniques, map[string]any{"name": u.Name, "cols": u.Columns, "live": "", "nnd": false})
+	}
+	for _, ix := range t.Indexes {
+		if !ix.Unique {
+			continue
+		}
+		names := make([]string, len(ix.Columns))
+		for i, c := range ix.Columns {
+			names[i] = c.Name
+		}
+		uniques = append(uniques, map[string]any{"name": t.IndexName(ix), "cols": names, "live": ix.LiveCol,
+			"nnd": ix.NullsNotDistinct})
+	}
+	fks := []any{}
+	for _, fk := range t.ForeignKeys {
+		fks = append(fks, map[string]any{"name": fk.Name, "cols": fk.Columns, "ref": fk.RefTable,
+			"refcols": fk.RefColumns, "del": action(fk.OnDelete)})
+	}
+	b, err := json.Marshal(map[string]any{"cols": cols, "pk": t.PrimaryKey, "uniques": uniques, "fks": fks})
+	return string(b), err
+}
+
+func action(a schema.Action) string {
+	switch a {
+	case schema.Cascade:
+		return "CASCADE"
+	case schema.SetNull:
+		return "SET NULL"
+	case schema.Restrict:
+		return "RESTRICT"
+	}
+	return "NO ACTION"
+}
+
+func isKey(t *schema.Table, col string) bool {
+	for _, k := range t.PrimaryKey {
+		if k == col {
+			return true
+		}
+	}
+	return false
+}
+
+// Default is c's default as an expression cqldrv evaluates when an INSERT
+// leaves the column out, "" for none. ok is false for a default it cannot
+// evaluate.
+func Default(c *schema.Column) (expr string, ok bool) {
+	d := strings.TrimSpace(c.Default)
+	switch strings.ToLower(d) {
+	case "", "null":
+		return "", true
+	case "now()", "current_timestamp", "current_timestamp()", "localtimestamp", "transaction_timestamp()":
+		return "now()", true
+	case "gen_random_uuid()", "uuidv7()", "uuid_generate_v4()":
+		return "uuid()", true
+	case "true":
+		return "TRUE", true
+	case "false":
+		return "FALSE", true
+	}
+	if i := strings.LastIndex(d, "::"); i > 0 {
+		d = d[:i]
+	}
+	if len(d) >= 2 && d[0] == '\'' && d[len(d)-1] == '\'' &&
+		!strings.Contains(strings.ReplaceAll(d[1:len(d)-1], "''", ""), "'") {
+		return d, true
+	}
+	if _, err := strconv.ParseFloat(d, 64); err == nil {
+		return d, true
+	}
+	return "", false
 }

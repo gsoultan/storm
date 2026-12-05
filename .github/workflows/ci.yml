@@ -422,11 +422,10 @@ jobs:
         working-directory: internal/sqlitecheck
         run: go test -race -count=1 ./...
 
-  # Cassandra and ScyllaDB. A package generated for -dialect cassandra is
-  # SQLite's, run by runtime/caduceusdrv/cqldrv in an in-memory SQLite mirror
-  # of the rows each statement touches, so the live suite is a module of its
-  # own that brings the SQLite driver, as internal/sqlitecheck does. Both
-  # servers run it: the adapter's contract and the shared fixtures.
+  # Cassandra and ScyllaDB. A package generated for -dialect cassandra sends
+  # compile/cql's statements, and runtime/caduceusdrv/cqldrv runs them as
+  # native CQL. Both servers run the adapter's contract and a generated
+  # package end to end.
   cassandra:
     runs-on: ubuntu-latest
     strategy:
@@ -448,9 +447,7 @@ jobs:
         with:
           go-version: '1.27.4'
           cache: true
-          cache-dependency-path: |
-            go.sum
-            internal/cassandracheck/go.sum
+          cache-dependency-path: go.sum
 
       - name: start ${{ matrix.server.name }}
         run: |
@@ -459,11 +456,6 @@ jobs:
             docker exec cql ${{ matrix.server.ready }} >/dev/null 2>&1 && break
             sleep 2
           done
-
-      - name: vet
-        if: ${{ !cancelled() }}
-        working-directory: internal/cassandracheck
-        run: go vet ./...
 
       - name: the cassandra target on ${{ matrix.server.name }}
         if: ${{ !cancelled() }}
