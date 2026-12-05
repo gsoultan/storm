@@ -122,12 +122,44 @@ func (p *Pool) bound(ctx context.Context, q string) (*stmt, *table, error) {
 		return nil, nil, err
 	}
 	st = parsed.clone()
+	if err := p.bind(ctx, st, t); err != nil {
+		return nil, nil, err
+	}
+	p.mu.Lock()
+	if len(p.stmts) >= parsedCap {
+		p.stmts = map[string]*stmt{}
+	}
+	p.stmts[q] = st
+	p.mu.Unlock()
+	return st, t, nil
+}
+
+// bind resolves every name in st against t, its joined tables, or, for a
+// union, each branch's own table.
+func (p *Pool) bind(ctx context.Context, st *stmt, t *table) error {
+	if len(st.branches) > 0 {
+		for _, br := range st.branches {
+			bt, err := p.table(ctx, br.table)
+			if err != nil {
+				return err
+			}
+			if err := p.bind(ctx, br, bt); err != nil {
+				return err
+			}
+		}
+		for _, n := range []*node{st.limit, st.offset} {
+			if err := bindIn(n, []*table{t}, []string{""}, nil); err != nil {
+				return err
+			}
+		}
+		return bindOrder(st.order, st.outNames)
+	}
 	look := func(name string) (*table, error) { return p.table(ctx, name) }
 	if st.outs != nil || len(st.jtabs) > 0 {
 		for _, name := range st.jtabs {
 			u, err := p.table(ctx, name)
 			if err != nil {
-				return nil, nil, err
+				return err
 			}
 			st.jt = append(st.jt, u)
 		}
@@ -145,38 +177,32 @@ func (p *Pool) bound(ctx context.Context, q string) (*stmt, *table, error) {
 				continue
 			}
 			if err := bindJoin(n, tabs, aliases, offs); err != nil {
-				return nil, nil, err
+				return err
 			}
 		}
 		if grouped {
 			if err := bindGroup(st); err != nil {
-				return nil, nil, err
+				return err
 			}
 		}
 	} else {
 		for _, n := range st.nodes() {
 			if err := bindIn(n, []*table{t}, []string{""}, look); err != nil {
-				return nil, nil, err
+				return err
 			}
 		}
 	}
 	if st.per != "" {
 		if _, ok := t.index[st.per]; !ok {
-			return nil, nil, errors.New("cqldrv: " + t.name + " has no column " + st.per)
+			return errors.New("cqldrv: " + t.name + " has no column " + st.per)
 		}
 	}
 	for _, c := range st.cols {
 		if _, ok := t.index[c]; !ok {
-			return nil, nil, errors.New("cqldrv: " + t.name + " has no column " + c)
+			return errors.New("cqldrv: " + t.name + " has no column " + c)
 		}
 	}
-	p.mu.Lock()
-	if len(p.stmts) >= parsedCap {
-		p.stmts = map[string]*stmt{}
-	}
-	p.stmts[q] = st
-	p.mu.Unlock()
-	return st, t, nil
+	return nil
 }
 
 // Query runs a read.

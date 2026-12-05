@@ -158,9 +158,9 @@ lightweight transaction. Unique and foreign keys, defaults and `ON DELETE`
 are held by the driver from the rules `storm ddl -dialect cassandra` records,
 and so are `CHECK` constraints and generated columns. Relations, fetch plans
 and the EXISTS predicates run in the driver over the tables they name, and
-so do declared joins, hash-joined by key, and aggregations, grouped in the
-driver. Unions and recursive reads are refused by name for now; they are
-being added in stages.
+so do declared joins, hash-joined by key, aggregations, grouped in the driver,
+and unions. Recursive reads are refused by name for now; they are being
+added next.
 [docs/DIALECTS.md](docs/DIALECTS.md#cassandra-and-scylladb-run-native-cql)
 says what works and what each read costs.
 

@@ -44,6 +44,10 @@ type stmt struct {
 	group  []*node
 	having *node
 	aggs   []*node
+	// branches are a UNION's SELECTs, each bound to its own table; distinct
+	// is UNION rather than UNION ALL. The union's ORDER BY names outputs.
+	branches []*stmt
+	distinct bool
 	// rows are an INSERT's VALUES; sets an UPDATE's assigned values, one per
 	// column of cols.
 	rows [][]*node
@@ -76,6 +80,12 @@ func (st *stmt) clone() *stmt {
 	c.outs, c.jon = cloneNodes(st.outs), cloneNodes(st.jon)
 	c.sets = cloneNodes(st.sets)
 	c.group, c.having, c.aggs = cloneNodes(st.group), cloneNode(st.having), nil
+	if st.branches != nil {
+		c.branches = make([]*stmt, len(st.branches))
+		for i, b := range st.branches {
+			c.branches[i] = b.clone()
+		}
+	}
 	c.rows = make([][]*node, len(st.rows))
 	for i, r := range st.rows {
 		c.rows[i] = cloneNodes(r)

@@ -382,21 +382,31 @@ func bindGroup(st *stmt) error {
 			st.aggs = append(st.aggs, x)
 		})
 	}
-	for _, o := range st.order {
+	if err != nil {
+		return err
+	}
+	return bindOrder(st.order, st.outNames)
+}
+
+// bindOrder binds an ORDER BY over a read's outputs, by their names: an
+// aggregation's or a union's.
+func bindOrder(order []*node, names []string) error {
+	var err error
+	for _, o := range order {
 		walk(o, func(x *node) {
 			switch {
 			case err != nil:
 			case x.op == opAgg, x.op == opExists:
-				err = errors.New("cqldrv: an aggregation is ordered by its outputs' names")
+				err = errors.New("cqldrv: an aggregation or a union is ordered by its outputs' names")
 			case x.op == opIdent:
 				x.col = -1
-				for i, name := range st.outNames {
+				for i, name := range names {
 					if name == x.text {
 						x.col, x.arg = i, 0
 					}
 				}
 				if x.col < 0 {
-					err = errors.New("cqldrv: the aggregation has no output " + x.text + " to order by")
+					err = errors.New("cqldrv: the read has no output " + x.text + " to order by")
 				}
 			}
 		})

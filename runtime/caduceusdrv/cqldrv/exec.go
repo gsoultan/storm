@@ -269,22 +269,37 @@ func (p *Pool) query(ctx context.Context, q string, args []any) (runtime.Rows, e
 	if st.kind != kSelect {
 		return nil, errors.New("cqldrv: Query was given a write: " + q)
 	}
-	args = liteArgs(args)
-	now := instant()
-	var found [][]any
-	if st.outs != nil || len(st.jt) > 0 {
+	vals, err := p.read(ctx, st, t, liteArgs(args), instant())
+	if err != nil {
+		return nil, err
+	}
+	return &rows{vals: vals}, nil
+}
+
+// read runs a bound SELECT and returns its rows as the statement projects
+// them.
+func (p *Pool) read(ctx context.Context, st *stmt, t *table, args []any, now string) ([][]any, error) {
+	var (
+		found [][]any
+		err   error
+	)
+	// Rows that are already the outputs: a union's, or an aggregation's.
+	projected := len(st.branches) > 0 || len(st.aggs) > 0 || len(st.group) > 0 || st.having != nil
+	switch {
+	case len(st.branches) > 0:
+		found, err = p.union(ctx, st, args, now)
+	case st.outs != nil || len(st.jt) > 0:
 		found, err = p.cross(ctx, st, t, args, now)
-	} else {
+	default:
 		found, err = p.fetch(ctx, t, st.where, args, now)
 	}
 	if err != nil {
 		return nil, err
 	}
 	if st.sel == selCount {
-		return &rows{vals: [][]any{{int64(len(found))}}}, nil
+		return [][]any{{int64(len(found))}}, nil
 	}
-	grouped := len(st.aggs) > 0 || len(st.group) > 0 || st.having != nil
-	if grouped {
+	if len(st.branches) == 0 && projected {
 		if found, err = group(st, found, args, now); err != nil {
 			return nil, err
 		}
@@ -305,31 +320,56 @@ func (p *Pool) query(ctx context.Context, q string, args []any) (runtime.Rows, e
 		}
 		found = found[lo:hi]
 	}
-	out := &rows{vals: make([][]any, len(found))}
+	out := make([][]any, len(found))
 	for i, r := range found {
-		if st.sel == selOne {
-			out.vals[i] = []any{int64(1)}
-			continue
-		}
-		if grouped {
-			out.vals[i] = r
-			continue
-		}
-		if st.outs != nil {
+		switch {
+		case st.sel == selOne:
+			out[i] = []any{int64(1)}
+		case projected:
+			out[i] = r
+		case st.outs != nil:
 			v := make([]any, len(st.outs))
 			for j, o := range st.outs {
 				if v[j], err = eval(o, mkEnv(r, args, now)); err != nil {
 					return nil, err
 				}
 			}
-			out.vals[i] = v
-			continue
+			out[i] = v
+		default:
+			v := make([]any, len(st.cols))
+			for j, c := range st.cols {
+				v[j] = r[t.index[c]]
+			}
+			out[i] = v
 		}
-		v := make([]any, len(st.cols))
-		for j, c := range st.cols {
-			v[j] = r[t.index[c]]
+	}
+	return out, nil
+}
+
+// union reads every branch of a UNION and appends their rows, in branch
+// order; UNION without ALL keeps the first of each set of equal rows.
+func (p *Pool) union(ctx context.Context, st *stmt, args []any, now string) ([][]any, error) {
+	var out [][]any
+	seen := map[string]bool{}
+	for _, br := range st.branches {
+		t, err := p.table(ctx, br.table)
+		if err != nil {
+			return nil, err
 		}
-		out.vals[i] = v
+		got, err := p.read(ctx, br, t, args, now)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range got {
+			if st.distinct {
+				k := keyID(r)
+				if seen[k] {
+					continue
+				}
+				seen[k] = true
+			}
+			out = append(out, r)
+		}
 	}
 	return out, nil
 }

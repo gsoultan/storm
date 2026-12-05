@@ -565,3 +565,47 @@ func TestAggregatesAgainstCassandra(t *testing.T) {
 		}
 	}
 }
+
+func TestUnionsAgainstCassandra(t *testing.T) {
+	p, _ := livePool(t)
+	ctx := context.Background()
+	exec(t, p, insParent, k(1), "u1@x", int64(1), true)
+	exec(t, p, insParent, k(2), "dup", int64(2), false)
+	ins := `INSERT INTO "a_items" ("id", "qty", "price", "label") VALUES (?1, ?2, ?3, ?4)`
+	exec(t, p, ins, int64(1), int64(3), int64(1), "dup")
+	exec(t, p, ins, int64(2), int64(4), int64(1), nil)
+	q := `(SELECT "email" AS "name", "n" AS "rank" FROM "a_parents" WHERE "n" >= ?1) UNION ALL ` +
+		`(SELECT "label" AS "name", "qty" AS "rank" FROM "a_items") ORDER BY "name" NULLS FIRST, "rank" DESC LIMIT ?2`
+	got := all(t, p, q, int64(1), int64(10))
+	want := [][]any{{nil, int64(4)}, {"dup", int64(3)}, {"dup", int64(2)}, {"u1@x", int64(1)}}
+	if len(got) != len(want) {
+		t.Fatalf("UNION ALL: %v", got)
+	}
+	for i := range want {
+		if got[i][0] != want[i][0] || got[i][1] != want[i][1] {
+			t.Errorf("row %d: %v, want %v", i, got[i], want[i])
+		}
+	}
+	if got := all(t, p, q, int64(2), int64(1)); len(got) != 1 || got[0][0] != nil {
+		t.Errorf("a branch's WHERE and the LIMIT: %v", got)
+	}
+	d := `(SELECT "email" AS "name" FROM "a_parents") UNION (SELECT "label" AS "name" FROM "a_items") ` +
+		`UNION (SELECT "label" AS "name" FROM "a_items") ORDER BY "name" LIMIT ?1 OFFSET ?2`
+	if got := all(t, p, d, int64(10), int64(1)); len(got) != 2 || got[0][0] != "u1@x" || got[1][0] != nil {
+		t.Errorf("UNION: %v", got)
+	}
+	for _, bad := range []string{
+		`(SELECT "email" AS "a" FROM "a_parents") UNION (SELECT "label" AS "a", "qty" AS "b" FROM "a_items")`,
+		`(SELECT "email" FROM "a_parents") UNION (SELECT "label" FROM "a_items")`,
+		`(SELECT "email" AS "a" FROM "a_parents") UNION (SELECT "label" AS "a" FROM "a_items") ORDER BY "nope"`,
+		`(SELECT "email" AS "a" FROM "a_parents") UNION (SELECT "nope" AS "a" FROM "a_items")`,
+		`(SELECT "email" AS "a" FROM "a_parents") UNION (SELECT "label" AS "a" FROM "nope")`,
+		`(SELECT "email" AS "a" FROM "a_parents" UNION (SELECT "label" AS "a" FROM "a_items")`,
+		`(UPDATE "a_parents" SET "n" = 1)`,
+		`(SELECT "email" AS "a" FROM "a_parents") UNION (SELECT "label" AS "a" FROM "a_items") LIMIT "a"`,
+	} {
+		if _, err := p.Query(ctx, bad, nil); err == nil {
+			t.Errorf("ran %s", bad)
+		}
+	}
+}

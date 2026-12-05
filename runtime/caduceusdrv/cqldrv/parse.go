@@ -233,6 +233,8 @@ func (p *parser) statement() (*stmt, error) {
 		err error
 	)
 	switch {
+	case p.is(tPunct, "("):
+		st, err = p.unionStmt()
 	case p.word("SELECT"):
 		st, err = p.selectStmt()
 	case p.word("INSERT"):
@@ -360,14 +362,20 @@ func (p *parser) selectStmt() (*stmt, error) {
 			return nil, err
 		}
 	}
+	return st, p.tail(st)
+}
+
+// tail is a read's ORDER BY, LIMIT [PER] and OFFSET, each optional.
+func (p *parser) tail(st *stmt) error {
+	var err error
 	if p.word("ORDER") {
 		if err := p.expect(p.word("BY")); err != nil {
-			return nil, err
+			return err
 		}
 		for {
 			e, err := p.expr()
 			if err != nil {
-				return nil, err
+				return err
 			}
 			desc := false
 			if p.word("DESC") {
@@ -384,7 +392,7 @@ func (p *parser) selectStmt() (*stmt, error) {
 				case p.word("LAST"):
 					first = false
 				default:
-					return nil, p.unexpected()
+					return p.unexpected()
 				}
 			}
 			st.order, st.desc, st.nulls = append(st.order, e), append(st.desc, desc), append(st.nulls, first)
@@ -395,20 +403,50 @@ func (p *parser) selectStmt() (*stmt, error) {
 	}
 	if p.word("LIMIT") {
 		if st.limit, err = p.primary(); err != nil {
-			return nil, err
+			return err
 		}
 		if p.word("PER") {
 			if st.per, err = p.ident(); err != nil {
-				return nil, err
+				return err
 			}
 		}
 	}
 	if p.word("OFFSET") {
 		if st.offset, err = p.primary(); err != nil {
-			return nil, err
+			return err
 		}
 	}
-	return st, nil
+	return nil
+}
+
+// unionStmt is (SELECT …) UNION [ALL] (SELECT …) … [ORDER BY …] [LIMIT …]:
+// each branch a SELECT of named outputs over one table.
+func (p *parser) unionStmt() (*stmt, error) {
+	st := &stmt{kind: kSelect}
+	for {
+		if err := p.expect(p.punct("(") && p.word("SELECT")); err != nil {
+			return nil, err
+		}
+		br, err := p.selectStmt()
+		if err != nil {
+			return nil, err
+		}
+		if err := p.expect(p.punct(")")); err != nil {
+			return nil, err
+		}
+		if br.sel != selCols || br.outs == nil || len(st.branches) > 0 && len(br.outs) != len(st.branches[0].outs) {
+			return nil, errors.New("cqldrv: a UNION's branches each select the same number of named outputs")
+		}
+		st.branches = append(st.branches, br)
+		if !p.word("UNION") {
+			break
+		}
+		if !p.word("ALL") {
+			st.distinct = true
+		}
+	}
+	st.table, st.outNames = st.branches[0].table, st.branches[0].outNames
+	return st, p.tail(st)
 }
 
 func (p *parser) whereClause() (*node, error) {
@@ -635,7 +673,7 @@ var reserved = map[string]bool{
 	"BETWEEN": true, "WHEN": true, "THEN": true, "ELSE": true, "END": true, "SELECT": true, "FROM": true,
 	"WHERE": true, "ORDER": true, "BY": true, "LIMIT": true, "OFFSET": true, "SET": true, "VALUES": true,
 	"ASC": true, "DESC": true, "NULLS": true, "PER": true, "AS": true, "JOIN": true, "LEFT": true, "ON": true,
-	"GROUP": true, "HAVING": true, "DISTINCT": true, "FILTER": true,
+	"GROUP": true, "HAVING": true, "DISTINCT": true, "FILTER": true, "UNION": true, "ALL": true,
 }
 
 func isCmp(s string) bool {

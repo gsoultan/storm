@@ -530,6 +530,22 @@ func (a *cqAuthor) Joins(j *storm.Joins) {
 		Take(&p.Title, "Title")
 }
 
+// cqNames merges authors and live posts, one branch filtered by a parameter.
+var cqNames = storm.Union("CqNames", func(u *storm.UnionSpec) {
+	var a cqAuthor
+	authors := u.From(&a)
+	authors.Take(&a.Name, "Text")
+	authors.Const("Kind", "author")
+
+	var p cqPost
+	posts := u.From(&p)
+	posts.Take(&p.Title, "Text")
+	posts.Const("Kind", "post")
+	posts.Where(storm.Exprs{}.Gte(&p.Views, u.Param("MinViews")))
+
+	u.OrderAsc("Text")
+})
+
 type cqTag struct {
 	storm.Model
 	Label   string
@@ -540,7 +556,7 @@ func TestGeneratedRelationsRunAgainstCassandra(t *testing.T) {
 	if os.Getenv(cqlDSNVar) == "" {
 		t.Skip(cqlDSNVar + " unset")
 	}
-	s, err := storm.Build(&cqAuthor{}, &cqPost{}, &cqTag{})
+	s, err := storm.Build(&cqAuthor{}, &cqPost{}, &cqTag{}, cqNames)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -552,6 +568,7 @@ func TestGeneratedRelationsRunAgainstCassandra(t *testing.T) {
 		"TestProbesFilterOnTheChild",
 		"TestDeclaredJoins",
 		"TestAggregations",
+		"TestUnionMergesTheBranches",
 	})
 }
 
@@ -772,6 +789,28 @@ func TestAggregations(t *testing.T) {
 	none, err := cqpost.New().Where(cqpost.Views.Gt(1 << 40)).AllTotals(ctx, ex)
 	if err != nil || len(none) != 1 || none[0].Posts != 0 || none[0].Mean.Valid {
 		t.Fatalf("Totals over no rows: %+v %v", none, err)
+	}
+}
+
+func TestUnionMergesTheBranches(t *testing.T) {
+	f := seed(t)
+	names, err := PKG.CqNames(ctx, ex, 4, 100000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kinds := map[string]string{}
+	for i, n := range names {
+		if i > 0 && names[i-1].Text > n.Text {
+			t.Fatalf("out of order at %d: %+v", i, names)
+		}
+		kinds[n.Text] = n.Kind
+	}
+	// b1 has too few views, and a3 and c1 are deleted in every seed.
+	if kinds[f.ann.Name] != "author" || kinds["a2"] != "post" || kinds["b1"] != "" || kinds["a3"] != "" || kinds["c1"] != "" {
+		t.Fatalf("the merged rows: %v", kinds)
+	}
+	if two, err := PKG.CqNames(ctx, ex, 4, 2); err != nil || len(two) != 2 {
+		t.Fatalf("the cap: %+v %v", two, err)
 	}
 }
 `

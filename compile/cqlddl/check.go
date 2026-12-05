@@ -40,7 +40,9 @@ import (
 // grouping sets, FirstOf, a window or an expression cqldrv does not evaluate
 // is refused naming it.
 //
-// Not generated yet, each refused naming the construct: unions, arcs, a self-reference (its recursive read), a unique key over an expression or with a WHERE of the model's
+// A declared union is run by cqldrv when compile/cql can write each branch.
+//
+// Not generated yet, each refused naming the construct: arcs, a self-reference (its recursive read), a unique key over an expression or with a WHERE of the model's
 // own, ON UPDATE actions, row locks and the claim, counter steps and
 // INSERT … SELECT.
 func Check(s *schema.Schema) error {
@@ -55,8 +57,14 @@ func Check(s *schema.Schema) error {
 	later := func(t *schema.Table, what string) {
 		problems = append(problems, fmt.Sprintf("  %s%s: %s is not generated for Cassandra yet", at(t.Pos), t.Name, what))
 	}
-	if len(s.Unions) > 0 {
-		problems = append(problems, "  the model declares a union, which is not generated for Cassandra yet")
+	for _, u := range s.Unions {
+		_, err := cql.UnionSelect(u, nil)
+		if err == nil {
+			_, err = cql.UnionSuffix(u)
+		}
+		if err != nil {
+			problems = append(problems, "  union "+u.Name+": "+err.Error())
+		}
 	}
 	for _, t := range s.Tables {
 		for what, used := range map[string]bool{

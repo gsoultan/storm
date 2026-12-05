@@ -1366,6 +1366,10 @@ func cassandraLowering() lowering {
 		AggregateSelect: cql.AggregateSelect,
 		AggregateSuffix: cql.AggregateSuffix,
 		AggregateWhere:  cql.AggregateWhere,
+		UnionSelect: func(u *schema.Union, live func(string) string) (string, error) {
+			return cql.UnionSelect(u, func(t string) cql.Live { return cql.Live(live(t)) })
+		},
+		UnionSuffix: cql.UnionSuffix,
 		TopNWindow: func(t string, cols []string, key, _, l string) string {
 			return cql.TopN(t, cols, key, cql.Live(l))
 		},

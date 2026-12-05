@@ -264,3 +264,45 @@ func TestAggregates(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+func TestUnions(t *testing.T) {
+	col := func(c string) schema.Expr { return schema.Expr{Kind: schema.ExprCol, Col: c} }
+	yes, no := true, false
+	u := &schema.Union{
+		Cols: []schema.UnionCol{{As: "Text"}, {As: "Kind"}},
+		Branches: []schema.UnionBranch{
+			{Table: "authors", Exprs: []schema.Expr{col("name"), {Kind: schema.ExprLit, Lit: schema.Literal{Kind: schema.TypeText, S: "a"}}}},
+			{Table: "posts", Exprs: []schema.Expr{col("title"), {Kind: schema.ExprLit, Lit: schema.Literal{Kind: schema.TypeText, S: "p"}}},
+				Where: &schema.Cond{Kind: schema.CondCmp, Op: ">=", Left: col("views"), Right: schema.Expr{Kind: schema.ExprParam}}},
+			{Table: "tags", Exprs: []schema.Expr{col("label"), col("kind")},
+				Where: &schema.Cond{Kind: schema.CondIsNotNull, Left: col("label")}},
+		},
+		OrderBy: []schema.UnionOrder{{Col: "Text", Desc: true, NullsFirst: &no}, {Col: "Kind", NullsFirst: &yes}},
+		Params:  []schema.Param{{Name: "Min"}},
+	}
+	live := func(t string) cql.Live {
+		if t == "authors" {
+			return ""
+		}
+		return cql.LiveFor("", "gone")
+	}
+	sel, err := cql.UnionSelect(u, live)
+	want := `(SELECT "name" AS "text", 'a' AS "kind" FROM "authors") UNION ALL ` +
+		`(SELECT "title" AS "text", 'p' AS "kind" FROM "posts" WHERE ("views" >= ?1) AND "gone" IS NULL) UNION ALL ` +
+		`(SELECT "label" AS "text", "kind" AS "kind" FROM "tags" WHERE ("label" IS NOT NULL) AND "gone" IS NULL)`
+	if err != nil || sel != want {
+		t.Errorf("got\n%s\nwant\n%s\n%v", sel, want, err)
+	}
+	u.Distinct = true
+	sel, _ = cql.UnionSelect(u, nil)
+	if !strings.Contains(sel, `FROM "authors") UNION (`) || !strings.Contains(sel, `FROM "tags" WHERE "label" IS NOT NULL)`) {
+		t.Error(sel)
+	}
+	if suf, err := cql.UnionSuffix(u); err != nil || suf != ` ORDER BY "text" DESC NULLS LAST, "kind" NULLS FIRST LIMIT ?2` {
+		t.Errorf("%q %v", suf, err)
+	}
+	u.Branches[0].Exprs[0] = schema.Expr{Kind: schema.ExprWindow, Fn: "rank"}
+	if _, err := cql.UnionSelect(u, nil); err == nil {
+		t.Error("a window in a union")
+	}
+}

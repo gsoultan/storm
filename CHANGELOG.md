@@ -80,12 +80,12 @@ them, `ON DELETE` included. Relations, fetch plans, many-to-many loads,
 answered by the driver from one read of the related table. Declared joins,
 inner and LEFT, are hash-joined in the driver, each joined table read once by
 `IN` over the keys the rows so far carry. Aggregations (`count`, `sum`, `avg`,
-`min`, `max`, `DISTINCT`, `FILTER`, `HAVING`) are grouped in the driver. The adapter's contract and a
+`min`, `max`, `DISTINCT`, `FILTER`, `HAVING`) are grouped in the driver, and unions merged there. The adapter's contract and a
 generated package's reads and writes pass against Cassandra 5.0 and ScyllaDB
 2025.1, held there by a new CI job (`scripts/check/cassandra.sh`).
 
 - **Not generated yet, refused by name:** grouping sets, `FirstOf`, window
-  functions, a join over an aggregation, unions,
+  functions, a join over an aggregation,
   a self-reference's recursive read, projections, arcs, row locks, upserts
   and `RETURNING`, and a `CHECK` or generated column using a cast or a function
   the driver does not evaluate. They are being added in stages.
