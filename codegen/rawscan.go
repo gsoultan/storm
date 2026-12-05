@@ -347,7 +347,7 @@ func fieldKindFor(d Dialect, f RawField, want string) (kind, string) {
 // storageKinds is the set of kinds a column of a storage-class target can be
 // read as, most natural first; ok is false for every other target.
 func storageKinds(d Dialect, f RawField) ([]kind, string, bool) {
-	if d == DialectSQLite {
+	if d.engine() == DialectSQLite {
 		ks, name := liteKinds(f.SQLType)
 		return ks, name, true
 	}

@@ -114,3 +114,9 @@ var OraclePlaceholder = Placeholder{Sigil: ':'}
 // lowering that reuses a declared parameter needs no re-thinking here — the
 // property MySQL's bare `?` lacks.
 var SQLitePlaceholder = Placeholder{Sigil: '?'}
+
+// ClickHousePlaceholder is `?1`, `?2`: the numbered form SQLite binds. The
+// ClickHouse server binds only bare `?`, in order, so runtime/chdrv rewrites
+// the numbers into that before a statement is sent, repeating a value where
+// its number repeats.
+var ClickHousePlaceholder = Placeholder{Sigil: '?'}

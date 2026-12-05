@@ -9,6 +9,9 @@
 package codegen
 
 import (
+	"github.com/gsoultan/storm/v2/compile/clickhouse"
+	"github.com/gsoultan/storm/v2/compile/cockroach"
+	"github.com/gsoultan/storm/v2/compile/cql"
 	"github.com/gsoultan/storm/v2/compile/mariadb"
 	"github.com/gsoultan/storm/v2/compile/mssql"
 	"github.com/gsoultan/storm/v2/compile/mysql"
@@ -174,8 +177,11 @@ type lowering struct {
 	// TrimOpen narrows a DELETE to the rows a read of the same table selects;
 	// TrimClose ends it. Nil where the back end has no form for it, and
 	// DeleteBatch is then not generated.
-	TrimOpen  func(table string) string
+	TrimOpen  func(t *schema.Table) string
 	TrimClose string
+	// LockOmitted reports a lock mode this back end has no faithful form
+	// for, whose method is then not generated. Nil where every mode has one.
+	LockOmitted func(mode int) bool
 	// InsertSelectMid and KeyFrom spell INSERT … SELECT: the text between
 	// the column list and the selected values, and the selected key with its
 	// FROM. Empty and nil where the back end has none, and the context
@@ -284,6 +290,8 @@ type upsertLowering struct {
 
 func loweringFor(d Dialect) lowering {
 	switch d {
+	case DialectCassandra:
+		return cassandraLowering()
 	case DialectMySQL:
 		return mysqlLowering()
 	case DialectMariaDB:
@@ -294,6 +302,10 @@ func loweringFor(d Dialect) lowering {
 		return oracleLowering()
 	case DialectSQLite:
 		return sqliteLowering()
+	case DialectCockroach:
+		return cockroachLowering()
+	case DialectClickHouse:
+		return clickhouseLowering()
 	}
 	return postgresLowering()
 }
@@ -326,6 +338,34 @@ func mariadbLowering() lowering {
 	// WITH ROLLUP cannot be combined with ORDER BY, and storm always orders a
 	// grouped read.
 	l.AggregateSuffix = mariadb.AggregateSuffix
+
+	return l
+}
+
+// cockroachLowering is postgresLowering with what CockroachDB does not share.
+//
+// The same shape as mariadbLowering, for the same reason: CockroachDB
+// implements PostgreSQL's grammar, so a second full lowering would be almost
+// all duplicate. Everything listed here is a difference measured against
+// CockroachDB 25.2; compile/cockroach says why each one is what it is.
+func cockroachLowering() lowering {
+	l := postgresLowering()
+	l.name = "cockroach"
+
+	// No LOCK TABLE. lock_timeout is a session setting it does have.
+	l.LockTables = nil
+	l.LockNotes = cockroach.LockNotes
+	// SKIP LOCKED locks after the limit, so the queue claim does not hold.
+	l.LockOmitted = cockroach.LockOmitted
+	l.TakeOpen = nil
+
+	// No ctid: a bounded purge names its rows by key.
+	l.TrimOpen = func(t *schema.Table) string { return cockroach.TrimOpen(t.Name, t.PrimaryKey) }
+	l.TrimClose = cockroach.TrimClose
+
+	// No GROUPING SETS, ROLLUP, CUBE or GROUPING().
+	l.AggregateSelect = cockroach.AggregateSelect
+	l.AggregateSuffix = cockroach.AggregateSuffix
 
 	return l
 }
@@ -447,7 +487,7 @@ func postgresLowering() lowering {
 		IncWhenFrag:      pgsql.IncWhenFrag,
 		TakeOpen:         pgsql.TakeOpen,
 		TakeClose:        pgsql.TakeClose,
-		TrimOpen:         pgsql.TrimOpen,
+		TrimOpen:         func(t *schema.Table) string { return pgsql.TrimOpen(t.Name) },
 		TrimClose:        pgsql.TrimClose,
 		InsertSelectMid:  pgsql.InsertSelectMid,
 		KeyFrom:          pgsql.KeyFrom,
@@ -1082,7 +1122,7 @@ func sqliteLowering() lowering {
 		IncWhenFrag:     sqlite.IncWhenFrag,
 		TakeOpen:        sqlite.TakeOpen,
 		TakeClose:       sqlite.TakeClose,
-		TrimOpen:        sqlite.TrimOpen,
+		TrimOpen:        func(t *schema.Table) string { return sqlite.TrimOpen(t.Name) },
 		TrimClose:       sqlite.TrimClose,
 		InsertSelectMid: sqlite.InsertSelectMid,
 		KeyFrom:         sqlite.KeyFrom,
@@ -1108,6 +1148,256 @@ func sqliteLowering() lowering {
 			ExcludedAssign: sqlite.ExcludedAssign,
 			ExcludedAdd:    sqlite.ExcludedAdd,
 		},
+	}
+}
+
+// clickhouseLowering is the ClickHouse side of the seam. compile/clickhouse
+// says what differs and why; what is nil here is what ClickHouse has no
+// faithful form for, and is therefore not generated: row locks, LOCK TABLE,
+// the queue claim, DISTINCT ON, the round-robin read, data-modifying WITH,
+// RETURNING and the upsert.
+func clickhouseLowering() lowering {
+	live := func(l string) clickhouse.Live { return clickhouse.Live(l) }
+	return lowering{
+		name:  "clickhouse",
+		Ident: clickhouse.Ident,
+		Frag: func(op, ident string, _ *schema.Column) (string, string, bool) {
+			return clickhouse.Frag(op, ident)
+		},
+		SelectPrefix:      clickhouse.SelectPrefix,
+		CountPrefix:       clickhouse.CountPrefix,
+		ExistsPrefix:      clickhouse.ExistsPrefix,
+		ExistsSuffix:      clickhouse.ExistsSuffix,
+		LimitOffsetSuffix: clickhouse.LimitOffsetSuffix,
+		DefaultOrderBy:    clickhouse.DefaultOrderBy,
+		OrderTerm:         clickhouse.OrderTerm,
+		OrderLead:         clickhouse.OrderLead,
+		OrderSep:          clickhouse.OrderSep,
+		NDirections:       clickhouse.NDirections,
+		TupleOpen:         clickhouse.TupleOpen,
+		TupleSep:          clickhouse.TupleSep,
+		TupleClose:        clickhouse.TupleClose,
+		RowCmpOp:          clickhouse.RowCmpOp,
+
+		NumLockModes: clickhouse.NumLockModes,
+		LockSuffix:   clickhouse.LockSuffix,
+		LockName:     pgsqlLockName,
+		LockDoc:      pgsqlLockDoc,
+		LockNotes:    clickhouse.LockNotes,
+		LockOmitted:  clickhouse.LockOmitted,
+
+		LockRefusedCounted: pgsql.LockRefusedCounted,
+		LockRefusedProbed:  pgsql.LockRefusedProbed,
+		LockRefusedGrouped: pgsql.LockRefusedGrouped,
+		LockRefusedJoined:  pgsql.LockRefusedJoined,
+
+		JoinSelect: func(t string, j *schema.Join, aggFor func(schema.CTE) (string, string),
+			lv func(table, alias string) string) (string, error) {
+			return clickhouse.JoinSelect(t, j, aggFor,
+				func(tb, al string) clickhouse.Live { return live(lv(tb, al)) })
+		},
+		JoinPieces: func(t string, j *schema.Join, aggFor func(schema.CTE) (string, string),
+			lv func(table, alias string) string) ([][2]string, string, string, error) {
+			return clickhouse.JoinPieces(t, j, aggFor,
+				func(tb, al string) clickhouse.Live { return live(lv(tb, al)) })
+		},
+		JoinSuffix: clickhouse.JoinSuffix,
+		JoinDeclaredWhere: func(j *schema.Join, driving string) (string, error) {
+			return clickhouse.JoinDeclaredWhere(j, live(driving))
+		},
+		UnionSelect: func(u *schema.Union, lv func(string) string) (string, error) {
+			return clickhouse.UnionSelect(u, func(t string) clickhouse.Live { return live(lv(t)) })
+		},
+		UnionSuffix:     func(u *schema.Union) (string, error) { return clickhouse.UnionSuffix(u), nil },
+		AggregateSelect: clickhouse.AggregateSelect,
+		AggregateSuffix: clickhouse.AggregateSuffix,
+		AggregateWhere:  clickhouse.AggregateWhere,
+
+		KeyType: clickhouse.ColumnType,
+		// The visited path is an Array, with no width.
+		RecursiveMaxDepth: func(string) int64 { return 0 },
+		// No RETURNING, so a server-made key could not be learned: storm
+		// makes it, a version 7 as the model's default asks.
+		KeysAreClientSide: true,
+		Recursive: func(t string, cols []string, key, parent, _ string, dir int, l string) string {
+			return clickhouse.Recursive(t, cols, key, parent, dir, live(l))
+		},
+		// No LATERAL: the per-parent cap is a window whichever strategy the
+		// caller picks.
+		TopNWindow: func(t string, cols []string, key, _, l string) string {
+			return clickhouse.TopNWindow(t, cols, key, live(l))
+		},
+		TopNLateral: func(t string, cols []string, key, _, l string) string {
+			return clickhouse.TopNWindow(t, cols, key, live(l))
+		},
+		ExistsFrag: func(ct, fk, pt, pk, l string) string {
+			return clickhouse.ExistsFrag(ct, fk, pt, pk, live(l))
+		},
+		NotExistsFrag: func(ct, fk, pt, pk, l string) string {
+			return clickhouse.NotExistsFrag(ct, fk, pt, pk, live(l))
+		},
+		ExistsOpen: func(ct, fk, pt, pk, l string) string {
+			return clickhouse.ExistsOpen(ct, fk, pt, pk, live(l))
+		},
+		NotExistsOpen: func(ct, fk, pt, pk, l string) string {
+			return clickhouse.NotExistsOpen(ct, fk, pt, pk, live(l))
+		},
+		ExistsOnOpen: func(ct string, cc []string, pt string, pc []string, l string) string {
+			return clickhouse.ExistsOnOpen(ct, cc, pt, pc, live(l))
+		},
+		NotExistsOnOpen: func(ct string, cc []string, pt string, pc []string, l string) string {
+			return clickhouse.NotExistsOnOpen(ct, cc, pt, pc, live(l))
+		},
+
+		SoftDeleteWhere: clickhouse.SoftDeleteWhere,
+		SoftDeleteSet:   clickhouse.SoftDeleteSet,
+		RestoreSet:      clickhouse.RestoreSet,
+		LiveFor:         func(alias, col string) string { return string(clickhouse.LiveFor(alias, col)) },
+
+		InsertStmt:      clickhouse.InsertStmt,
+		InsertPrefix:    clickhouse.InsertPrefix,
+		InsertParts:     func([]string) (string, string, string, string) { return clickhouse.InsertParts() },
+		ReturningClause: clickhouse.ReturningClause,
+		UpdatePrefix:    clickhouse.UpdatePrefix,
+		DeletePrefix:    clickhouse.DeletePrefix,
+		SetFrag:         clickhouse.SetFrag,
+		BumpFrag:        clickhouse.BumpFrag,
+		AddFrag:         clickhouse.AddFrag,
+		IncWhenFrag:     clickhouse.IncWhenFrag,
+		TrimOpen:        func(t *schema.Table) string { return clickhouse.TrimOpen(t.Name, t.PrimaryKey) },
+		TrimClose:       clickhouse.TrimClose,
+		InsertSelectMid: clickhouse.InsertSelectMid,
+		KeyFrom:         clickhouse.KeyFrom,
+		NowFrag:         clickhouse.NowFrag,
+		SetLead:         clickhouse.SetLead,
+		SetSep:          clickhouse.SetSep,
+		WhereLead:       clickhouse.WhereLead,
+		WhereSep:        clickhouse.WhereSep,
+		Placeholder:     clickhouse.Placeholder,
+		PlaceholderExpr: "runtime.ClickHousePlaceholder",
+
+		upsertSkipped: "ClickHouse has no conflict clause, and enforces no key to conflict on",
+		noReturning:   true,
+	}
+}
+
+// cassandraLowering is the Cassandra and ScyllaDB side of the seam. compile/cql
+// says what the server runs and what runtime/caduceusdrv/cqldrv finishes on
+// the client. What is nil here is not generated yet, and compile/cqlddl
+// refuses the model constructs that would reach it: joins, unions,
+// aggregates, recursion, fetch plans and relation predicates, row locks, the
+// queue claim, DISTINCT ON, the round-robin read, data-modifying WITH,
+// INSERT … SELECT, RETURNING and the upsert.
+func cassandraLowering() lowering {
+	return lowering{
+		name:  "cassandra",
+		Ident: cql.Ident,
+		Frag: func(op, ident string, _ *schema.Column) (string, string, bool) {
+			return cql.Frag(op, ident)
+		},
+		SelectPrefix:      cql.SelectPrefix,
+		CountPrefix:       cql.CountPrefix,
+		ExistsPrefix:      cql.ExistsPrefix,
+		ExistsSuffix:      cql.ExistsSuffix,
+		LimitOffsetSuffix: cql.LimitOffsetSuffix,
+		DefaultOrderBy:    cql.DefaultOrderBy,
+		OrderTerm:         cql.OrderTerm,
+		OrderLead:         cql.OrderLead,
+		OrderSep:          cql.OrderSep,
+		NDirections:       cql.NDirections,
+		TupleOpen:         cql.TupleOpen,
+		TupleSep:          cql.TupleSep,
+		TupleClose:        cql.TupleClose,
+		RowCmpOp:          cql.RowCmpOp,
+
+		NumLockModes: cql.NumLockModes,
+		LockSuffix:   cql.LockSuffix,
+		LockName:     pgsqlLockName,
+		LockDoc:      pgsqlLockDoc,
+		LockNotes:    cql.LockNotes,
+		LockOmitted:  cql.LockOmitted,
+
+		LockRefusedCounted: pgsql.LockRefusedCounted,
+		LockRefusedProbed:  pgsql.LockRefusedProbed,
+		LockRefusedGrouped: pgsql.LockRefusedGrouped,
+		LockRefusedJoined:  pgsql.LockRefusedJoined,
+
+		KeyType:           cql.ColumnType,
+		RecursiveMaxDepth: func(string) int64 { return 0 },
+		// No RETURNING, so a server-made key could not be learned, and CQL
+		// makes none: storm makes it, a version 7 as the model's default asks.
+		KeysAreClientSide: true,
+
+		SoftDeleteWhere: cql.SoftDeleteWhere,
+		SoftDeleteSet:   cql.SoftDeleteSet,
+		RestoreSet:      cql.RestoreSet,
+		LiveFor:         func(alias, col string) string { return string(cql.LiveFor(alias, col)) },
+
+		InsertStmt:      cql.InsertStmt,
+		InsertPrefix:    cql.InsertPrefix,
+		InsertParts:     func([]string) (string, string, string, string) { return cql.InsertParts() },
+		ReturningClause: cql.ReturningClause,
+		UpdatePrefix:    cql.UpdatePrefix,
+		DeletePrefix:    cql.DeletePrefix,
+		SetFrag:         cql.SetFrag,
+		BumpFrag:        cql.BumpFrag,
+		AddFrag:         cql.AddFrag,
+		IncWhenFrag:     cql.IncWhenFrag,
+		NowFrag:         cql.NowFrag,
+		SetLead:         cql.SetLead,
+		SetSep:          cql.SetSep,
+		WhereLead:       cql.WhereLead,
+		WhereSep:        cql.WhereSep,
+		Placeholder:     cql.Placeholder,
+		PlaceholderExpr: "runtime.SQLitePlaceholder",
+
+		JoinSelect: func(t string, j *schema.Join, _ func(schema.CTE) (string, string),
+			lv func(table, alias string) string) (string, error) {
+			return cql.JoinSelect(t, j, func(tb, al string) cql.Live { return cql.Live(lv(tb, al)) })
+		},
+		JoinPieces: func(t string, j *schema.Join, _ func(schema.CTE) (string, string),
+			lv func(table, alias string) string) ([][2]string, string, string, error) {
+			return cql.JoinPieces(t, j, func(tb, al string) cql.Live { return cql.Live(lv(tb, al)) })
+		},
+		JoinSuffix: cql.JoinSuffix,
+		JoinDeclaredWhere: func(j *schema.Join, driving string) (string, error) {
+			return cql.JoinDeclaredWhere(j, cql.Live(driving))
+		},
+		AggregateSelect: cql.AggregateSelect,
+		AggregateSuffix: cql.AggregateSuffix,
+		AggregateWhere:  cql.AggregateWhere,
+		UnionSelect: func(u *schema.Union, live func(string) string) (string, error) {
+			return cql.UnionSelect(u, func(t string) cql.Live { return cql.Live(live(t)) })
+		},
+		UnionSuffix: cql.UnionSuffix,
+		Recursive:   cql.Recursive,
+		TopNWindow: func(t string, cols []string, key, _, l string) string {
+			return cql.TopN(t, cols, key, cql.Live(l))
+		},
+		TopNLateral: func(t string, cols []string, key, _, l string) string {
+			return cql.TopN(t, cols, key, cql.Live(l))
+		},
+		ExistsFrag: func(ct, fk, pt, pk, l string) string {
+			return cql.ExistsFrag(ct, fk, pt, pk, cql.Live(l))
+		},
+		NotExistsFrag: func(ct, fk, pt, pk, l string) string {
+			return cql.NotExistsFrag(ct, fk, pt, pk, cql.Live(l))
+		},
+		ExistsOpen: func(ct, fk, pt, pk, l string) string {
+			return cql.ExistsOpen(ct, fk, pt, pk, cql.Live(l))
+		},
+		NotExistsOpen: func(ct, fk, pt, pk, l string) string {
+			return cql.NotExistsOpen(ct, fk, pt, pk, cql.Live(l))
+		},
+		ExistsOnOpen: func(ct string, cc []string, pt string, pc []string, l string) string {
+			return cql.ExistsOnOpen(ct, cc, pt, pc, cql.Live(l))
+		},
+		NotExistsOnOpen: func(ct string, cc []string, pt string, pc []string, l string) string {
+			return cql.NotExistsOnOpen(ct, cc, pt, pc, cql.Live(l))
+		},
+
+		upsertSkipped: "Cassandra's conflict handling names no target: a lightweight transaction only applies or does not",
+		noReturning:   true,
 	}
 }
 

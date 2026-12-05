@@ -66,7 +66,7 @@ outsiders() { go list -deps "$1" 2>/dev/null | grep -v '^github.com/gsoultan/sto
 # the same two the driver check above allows.
 for p in $(go list ./schema/... ./compile/... ./codegen/... ./runtime/... 2>/dev/null); do
   case "$p" in
-    */runtime/caduceusdrv|*/schema/pg) continue ;;
+    */runtime/caduceusdrv|*/runtime/caduceusdrv/*|*/schema/pg) continue ;;
   esac
   if outsiders "$p" | grep -q .; then
     note "$p has a third-party dependency:"

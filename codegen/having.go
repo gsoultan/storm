@@ -597,7 +597,7 @@ func (g *gen) emitProbeDeleteBatch(np havingSpec, lw lowering, s *schema.Schema)
 	g.p("	if st == nil {")
 	g.p("		_, _, limitSfx := %s.StmtPieces()", np.ParentPkg)
 	g.p("		st = %s.Put(toks, runtime.SpliceTree(%s, toks, %sLowering, limitSfx+%s))",
-		cache, lit(lw.DeletePrefix(parent.Name)+lw.TrimOpen(parent.Name)), lowerFirst(q), lit(lw.TrimClose))
+		cache, lit(lw.DeletePrefix(parent.Name)+lw.TrimOpen(parent)), lowerFirst(q), lit(lw.TrimClose))
 	g.p("	}")
 	g.p("	if st.Err != nil {")
 	g.p("		return 0, st.Err")

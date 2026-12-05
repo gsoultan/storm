@@ -126,6 +126,43 @@ destructive guard kept step by step and foreign keys checked before the
 commit. [docs/DIALECTS.md](docs/DIALECTS.md#sqlite-what-works-today) lists
 what differs.
 
+**CockroachDB is a runtime target, through the PostgreSQL client.**
+`storm generate -dialect cockroach` emits the same table API over
+`runtime/caduceusdrv`: CockroachDB speaks PostgreSQL's protocol, so the
+decoders and almost all of the SQL are PostgreSQL's, and `storm ddl -dialect
+cockroach` renders the DDL it accepts. What it cannot do faithfully — grouping
+sets, `LOCK TABLE`, and the skip-locked queue claim, which CockroachDB applies
+after a read's limit — is not generated, and the DDL constructs it lacks are
+refused by name. The migration commands are PostgreSQL's only.
+[docs/DIALECTS.md](docs/DIALECTS.md#what-differs-on-cockroachdb-and-why) lists
+what differs.
+
+**ClickHouse is a runtime target, with what it lacks emulated.**
+`storm generate -dialect clickhouse` emits the table API over
+`runtime/chdrv`, a `database/sql` adapter for the driver you import (storm is
+tested against caduceus's). ClickHouse reports no UPDATE or DELETE count and
+enforces no primary, unique or foreign key, so `chdrv` counts the rows a
+write selects and checks every key `storm ddl -dialect clickhouse` records,
+performing `ON DELETE` itself. There are no transactions or row locks: a
+`StartTx` is a unit of work that says so on rollback, and the locking reads
+and upserts are not generated.
+[docs/DIALECTS.md](docs/DIALECTS.md#what-differs-on-clickhouse-and-why) lists
+what differs, and where each emulation stops.
+
+**Cassandra and ScyllaDB run native CQL.** `storm generate -dialect
+cassandra` emits the table API over `runtime/caduceusdrv/cqldrv`, which runs
+each statement as CQL through caduceus: a read that names the whole primary
+key reads those partitions, any other read is a scan filtered at the server
+and finished on the client, and every insert, update and delete is a
+lightweight transaction. Unique and foreign keys, defaults and `ON DELETE`
+are held by the driver from the rules `storm ddl -dialect cassandra` records,
+and so are `CHECK` constraints and generated columns. Relations, fetch plans
+and the EXISTS predicates run in the driver over the tables they name, and
+so do declared joins, hash-joined by key, aggregations, grouped in the driver,
+unions, and a self-reference's recursive reads, one read per level.
+[docs/DIALECTS.md](docs/DIALECTS.md#cassandra-and-scylladb-run-native-cql)
+says what works and what each read costs.
+
 **MongoDB is a back end, not a dialect**
 ([ADR-0004](docs/adr/0004-mongodb-as-backend.md)), and unreleased.
 `storm generate -dialect mongo` emits the same table API — the statements are

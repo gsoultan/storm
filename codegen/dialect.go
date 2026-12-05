@@ -80,7 +80,38 @@ const (
 	// row locks because there is one writer at a time. It reads the value
 	// family's rows, as Oracle does. See compile/sqlite and compile/liteddl.
 	DialectSQLite
+	// DialectCockroach targets CockroachDB 25.2 and later.
+	//
+	// PostgreSQL's wire protocol and nearly all of its grammar, so a
+	// generated package reads the PostgreSQL decoder family through
+	// runtime/caduceusdrv and runs compile/pgsql's text — except where
+	// compile/cockroach says otherwise. Its DDL is compile/crdbddl. What it
+	// lacks is refused at generate time: grouping sets, LOCK TABLE, and the
+	// skip-locked queue claim, which CockroachDB applies after a read's limit
+	// rather than beneath it.
+	DialectCockroach
+	// DialectClickHouse targets ClickHouse 26.8 and later, through
+	// database/sql and caduceus's driver; see compile/clickhouse.
+	DialectClickHouse
+	// DialectCassandra targets Apache Cassandra 4 and later and ScyllaDB,
+	// through caduceus and runtime/caduceusdrv/cqldrv.
+	//
+	// Its statements are compile/cql's: CQL's own shape, run on the server
+	// where CQL can run them — a read or write by primary key — and finished
+	// by cqldrv on the client where it cannot. Values are bound and read as
+	// runtime/sqlitedrv binds them, so its decoders are SQLite's.
+	DialectCassandra
 )
+
+// engine is the dialect whose value shapes, and so decoders, a package is
+// generated with: itself, except for a target that binds and reads values as
+// another does.
+func (d Dialect) engine() Dialect {
+	if d == DialectCassandra {
+		return DialectSQLite
+	}
+	return d
+}
 
 func (d Dialect) String() string {
 	switch d {
@@ -96,6 +127,12 @@ func (d Dialect) String() string {
 		return "mongo"
 	case DialectSQLite:
 		return "sqlite"
+	case DialectCockroach:
+		return "cockroach"
+	case DialectClickHouse:
+		return "clickhouse"
+	case DialectCassandra:
+		return "cassandra"
 	}
 	return "postgres"
 }
@@ -215,6 +252,12 @@ func (d decoders) batchRows() (param, convert string) {
 }
 
 func decodersFor(d Dialect, runtimeImport string) decoders {
+	d = d.engine()
+	// ClickHouse is read through database/sql as SQLite and Oracle are, and
+	// runtime/chdrv hands every value over in the shapes valdec takes.
+	if d == DialectClickHouse {
+		return decodersFor(DialectOracle, runtimeImport)
+	}
 	if d == DialectSQLite {
 		// Oracle's family, because it is the same row shape: a database/sql
 		// driver has decoded every value before storm sees it. Two renames,

@@ -62,18 +62,117 @@ Each fix ships a test that fails before it and passes after.
   return `runtime.ErrShape` naming it, as the byte families already did.
   Regenerate SQLite and Oracle packages to pick this up.
 
-### Changed: caduceus v0.2.2
+### Added: Cassandra and ScyllaDB as a target
 
-storm's Postgres driver moves from caduceus v0.2.0 to v0.2.2 (the root module,
+`storm generate -dialect cassandra` (also `scylla`), `storm ddl` and
+`storm portable`. A generated package sends `compile/cql`'s statements and
+`runtime/caduceusdrv/cqldrv` runs them as native CQL through caduceus: a
+read that pins the whole primary key reads those partitions; any other read
+is a scan, filtered at the server where a column is set equal to one value
+and finished in the driver (the rest of the WHERE, ordering, paging, counts).
+Inserts are `IF NOT EXISTS`; updates and deletes read their rows, then write
+each as a lightweight transaction conditioned on what was read.
+`compile/cqlddl` writes the CQL tables and records each table's NOT NULL
+columns, defaults, unique and foreign keys, `CHECK` constraints and
+generated columns in `_storm_schema`, and the driver holds every write to
+them, `ON DELETE` included. Relations, fetch plans, many-to-many loads,
+`ChildTop` and the `Has…` predicates and probes run too: an EXISTS is
+answered by the driver from one read of the related table. Declared joins,
+inner and LEFT, are hash-joined in the driver, each joined table read once by
+`IN` over the keys the rows so far carry. Aggregations (`count`, `sum`, `avg`,
+`min`, `max`, `DISTINCT`, `FILTER`, `HAVING`) are grouped in the driver, unions merged there, and a self-reference's
+`Descend`/`Ascend` read one level per read with a per-path cycle guard. The adapter's contract and a
+generated package's reads and writes pass against Cassandra 5.0 and ScyllaDB
+2025.1, held there by a new CI job (`scripts/check/cassandra.sh`).
+
+- **Not generated yet, refused by name:** grouping sets, `FirstOf`, window
+  functions, a join over an aggregation, projections, arcs, row locks, upserts
+  and `RETURNING`, and a `CHECK` or generated column using a cast or a function
+  the driver does not evaluate. They are being added in stages.
+- **Limits:** a scan costs the rows the server filter lets through; a
+  statement over several rows is atomic per row, not as a whole; unique and
+  foreign-key checks are not locked against a concurrent writer; `StartTx` is
+  a unit of work, and `Rollback` after a write returns `cqldrv.ErrNoRollback`.
+
+### Added: ClickHouse as a target
+
+`storm generate -dialect clickhouse`, `storm ddl -dialect clickhouse` and
+`storm portable clickhouse`. A generated package runs over `runtime/chdrv`,
+a `database/sql` adapter; the driver is the adopter's, and storm is tested
+against caduceus's (`caduceus-clickhouse`). The SQL is `compile/clickhouse`'s
+and the DDL `compile/chddl`'s: MergeTree tables with lightweight UPDATE and
+DELETE enabled. The relation fixture passes against ClickHouse 26.8, and a
+new CI job (`scripts/check/clickhouse.sh`) holds it there.
+
+ClickHouse lacks much of what storm's API promises, so `runtime/chdrv`
+emulates it, and docs/DIALECTS.md says where each emulation stops:
+
+- **Row counts:** an UPDATE or DELETE is preceded by a count of the rows its
+  WHERE selects, which ClickHouse does not report.
+- **Keys:** `compile/chddl` records every primary key, unique and foreign key
+  in a `_storm_keys` table, and `chdrv` refuses an `INSERT … VALUES` that
+  breaks one with `runtime.ErrUniqueViolation` or
+  `runtime.ErrForeignKeyViolation`. A parent DELETE performs `ON DELETE`
+  (`CASCADE`, `SET NULL`, `RESTRICT`, `NO ACTION`). Best effort: with no
+  transactions, two writers racing on one key can both succeed.
+- **Transactions:** `StartTx` is a unit of work on one connection; rolling one
+  back after a write returns `chdrv.ErrNoRollback`.
+- **PostgreSQL's answers:** session settings (`chdrv.DSN`) for NULL-producing
+  joins and empty aggregates; Decimal arithmetic at the column's scale;
+  `NULLS FIRST` for descending order; UTF-8 case folding; NULL-passing
+  CHECKs; `lag`/`lead`/`first_value` that return NULL at a partition's edge.
+- **Not generated:** row locks (`ForUpdate`, `ForShare`, `Take`,
+  `LockTables`), upsert, `RETURNING`, `DISTINCT ON` and `LATERAL`.
+- **Refused at generate time:** array columns, serial and identity keys,
+  tables with no primary key, exclusion constraints, partitioning,
+  `ON DELETE SET DEFAULT`, and the PostgreSQL-only types.
+
+### Added: CockroachDB as a target
+
+`storm generate -dialect cockroach`, `storm ddl -dialect cockroach` and
+`storm portable cockroach`. CockroachDB speaks PostgreSQL's protocol, so a
+generated package runs over `runtime/caduceusdrv` with PostgreSQL's decoders
+and `compile/pgsql`'s SQL; `compile/cockroach` and `compile/crdbddl` hold only
+what differs, and `codegen`'s `cockroachLowering` overrides only those fields.
+The relation, soft-delete, set-based-write and bounded-purge fixtures pass
+against CockroachDB 25.2, and a new CI job (`scripts/check/cockroach.sh`)
+holds them there.
+
+- **Not generated:** `ForUpdateSkipLocked`, `ForShareSkipLocked` and `Take`.
+  CockroachDB locks the rows a read has already chosen, after its limit, so a
+  capped skip-locked read returns nothing while another worker holds the
+  first row instead of stepping to the next. `LockTables` is not generated
+  either (no `LOCK TABLE`); `LockTimeout` is.
+- **Refused at generate time:** grouping sets, `ROLLUP`, `CUBE` and
+  `GROUPING()`; exclusion constraints, `NULLS NOT DISTINCT`, index-key
+  collations, declarative partitioning, deferrable foreign keys, and the
+  types `cidr`, `macaddr`, `tstzrange`, `hstore` and `json`.
+- **Widened:** hash and brin indexes become ordered ones; `text_pattern_ops`,
+  `jsonb_path_ops` and storage parameters are dropped. `INCLUDE` is
+  `STORING`, an invisible index is `NOT VISIBLE`, a serial is an identity
+  column at its declared width, and `DeleteBatch` names rows by primary key
+  where PostgreSQL uses `ctid`.
+- `migrate.Auto` refuses a CockroachDB server with `migrate.ErrCockroach`:
+  its `pg_advisory_lock` does nothing, so concurrent appliers would not be
+  serialised. `import`, `diff`, `verify`, `explain`, `watch` and `storm.SQL`
+  refuse `-dialect cockroach`.
+
+### Changed: caduceus v0.2.4
+
+storm's Postgres driver moves from caduceus v0.2.2 to v0.2.4 (the root module,
 `bench`, `examples/orders` and the two internal check modules). No storm code
-changed. What reaches storm: a cancel request stays with the statement it was
-sent for; a server's login message can no longer make the client allocate a
-gigabyte; a malformed array is an error instead of a panic; a
-`database/sql` `driver.Valuer` passed as a parameter is now called; built-in
-types are read and printed exactly as PostgreSQL has them, including times at
-the edges of PostgreSQL's range; a NUL byte in a startup parameter is refused;
-and the password file is read per host. The MySQL, SQL Server and ClickHouse
-drivers in those releases are not used by storm.
+changed. What reaches storm through `runtime/caduceusdrv`: `Commit` on a
+transaction whose context has ended rolls it back instead of leaving it open;
+pools survive a panicking callback, a silent server and a dead idle
+connection; a protocol violation names what the server sent; `BeginFunc`
+rolls back when its context is cancelled; and the batch, pipeline, copy and
+exec paths allocate nothing in steady state. Earlier in the series (v0.2.0 to
+v0.2.2): a cancel request stays with the statement it was sent for, a
+malformed array is an error instead of a panic, a `driver.Valuer` parameter
+is called, and the password file is read per host. The MySQL, SQL Server,
+MongoDB and Oracle drivers, and the CDC sources, in those releases are not
+used by storm; the ClickHouse and Cassandra drivers are what storm's new
+targets run on.
 
 ## v2.2.0 — 2026-12-02
 

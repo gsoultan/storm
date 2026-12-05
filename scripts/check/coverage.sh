@@ -64,6 +64,17 @@ declare -a FLOORS=(
   "github.com/gsoultan/storm/v2/runtime/mgcascade 95"
   "github.com/gsoultan/storm/v2/compile/mgexpr 95"
   "github.com/gsoultan/storm/v2/codegen/mongo 85"
+  # ClickHouse. All three are reachable without a server: the adapter's
+  # tests drive a fake database/sql driver, and the live half is in
+  # scripts/check/clickhouse.sh.
+  "github.com/gsoultan/storm/v2/compile/clickhouse 90"
+  "github.com/gsoultan/storm/v2/compile/chddl 95"
+  "github.com/gsoultan/storm/v2/runtime/chdrv 90"
+  # Cassandra's statements and DDL. runtime/caduceusdrv/cqldrv is NOT here,
+  # for mgdrv's reason: offline only its parser and evaluator run, and its
+  # floor is in scripts/check/cassandra.sh, which has a server.
+  "github.com/gsoultan/storm/v2/compile/cql 90"
+  "github.com/gsoultan/storm/v2/compile/cqlddl 95"
   "github.com/gsoultan/storm/v2/compile/pgsql 80"
   "github.com/gsoultan/storm/v2/compile/pgddl 90"
   "github.com/gsoultan/storm/v2/codegen 85"

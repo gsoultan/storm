@@ -61,6 +61,14 @@ const (
 // LockWait. Nothing was applied.
 var ErrLockBusy = errors.New("another process is holding the storm migration lock")
 
+// ErrCockroach is Auto refusing a CockroachDB server. Its advisory lock is a
+// no-op, so concurrent appliers would not be serialised, and its catalogue is
+// an emulation storm's introspection does not read. Apply the DDL from
+// `storm ddl -dialect cockroach` with a migration tool instead.
+var ErrCockroach = errors.New("migrate: Auto is PostgreSQL's and refuses CockroachDB — its " +
+	"pg_advisory_lock does nothing, so concurrent appliers would not be serialised; apply " +
+	"`storm ddl -dialect cockroach` with a migration tool instead")
+
 // AutoOptions configures Auto. The zero value is the safe one: namespace
 // "public", no destructive steps, no concurrent index builds, default bounds.
 type AutoOptions struct {
@@ -214,6 +222,13 @@ func Auto(ctx context.Context, c *caduceus.Conn, want *schema.Schema, o AutoOpti
 	// steps before it committed — is the wrong end of the process.
 	if err := pgddl.Check(want); err != nil {
 		return Result{}, err
+	}
+	// CockroachDB answers PostgreSQL's protocol, so nothing above would stop
+	// Auto from running against it — and its pg_advisory_lock is accepted and
+	// does nothing, so the one guarantee that makes concurrent replicas safe
+	// would silently not exist. It announces itself at login.
+	if v := c.Wire().ParameterStatus("crdb_version"); v != "" {
+		return Result{}, ErrCockroach
 	}
 
 	// Preserve the caller's session settings: the same rule Normalize holds for

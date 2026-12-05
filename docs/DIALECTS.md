@@ -1,7 +1,7 @@
 ---
 tags: [storm, dialects, portability]
-updated: 2026-12-02
-status: implemented for PostgreSQL, MySQL 8, MariaDB, SQL Server, Oracle (SQL-only), SQLite and MongoDB
+updated: 2026-12-04
+status: implemented for PostgreSQL, MySQL 8, MariaDB, SQL Server, Oracle (SQL-only), SQLite, CockroachDB, ClickHouse, Cassandra/ScyllaDB and MongoDB
 ---
 
 # Targets: SQL dialects and document stores
@@ -100,6 +100,156 @@ larger — widening an `NVARCHAR(200)` under a `UNIQUE` to `NVARCHAR(300)` is
 allowed, narrowing it or changing it to something else is not. storm marks the
 narrowing destructive either way; the server refuses it regardless of the flag.
 
+## What differs on CockroachDB, and why
+
+Measured 2026-12-04 against CockroachDB 25.2 and gated in CI
+(`scripts/check/cockroach.sh`). CockroachDB speaks PostgreSQL's wire protocol
+and implements nearly all of its grammar, so this target is PostgreSQL with
+the differences written down rather than a fifth SQL back end: the runtime is
+`runtime/caduceusdrv`, the decoders are PostgreSQL's binary family, the SQL is
+`compile/pgsql`'s, and the DDL is `compile/pgddl`'s. `compile/cockroach` and
+`compile/crdbddl` hold only what differs, and `codegen`'s `cockroachLowering`
+overrides only those fields — the shape `mariadbLowering` has over MySQL.
+
+The relation, soft-delete, set-based-write and bounded-purge fixtures the
+other targets run pass unchanged against it, apart from the three refusals
+below that they happen to use.
+
+| Construct | PostgreSQL | CockroachDB | Why |
+|---|---|---|---|
+| `SKIP LOCKED` | beneath the limit | **not generated** | CockroachDB locks the rows a read has already CHOSEN — after its filter, sort and limit — so `… ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED` returns nothing while another worker holds the oldest row, rather than the next one. Measured in serializable and read committed alike. That is the queue claim's whole contract, so `ForUpdateSkipLocked`, `ForShareSkipLocked` and `Take` are not generated: calling one is a compile error, not a queue with one worker |
+| `LOCK TABLE` | yes | **not generated** | No such statement. `LockTimeout` is generated — `lock_timeout` is a setting CockroachDB has |
+| `GROUPING SETS`, `ROLLUP`, `CUBE`, `GROUPING()` | native | **refused** | None exist. A rollup emitted as a plain `GROUP BY` returns fewer rows than it declared |
+| bounded purge (`DeleteBatch`) | by `ctid` | by primary key | No `ctid`. The subquery still carries the read's predicate, order and limit |
+| uuid primary key | `DEFAULT gen_random_uuid()` | the same | A RANDOM key is what CockroachDB wants: the primary key orders the ranges, and a time-ordered one sends every insert to the same one |
+| `serial` | a sequence at the declared width | **identity column** | CockroachDB's own `serial` is an INT8 of `unique_rowid()` whatever width was declared, so a `serial4` would come back as a different type. An identity column is a real sequence at the declared width |
+| shared lock | blocks writers | no lock under SERIALIZABLE | A conflicting write makes one transaction retry instead, so what the caller reads is still what commits |
+| `INCLUDE` | `INCLUDE` | `STORING` | Same covering index, different word |
+| invisible index | refused | `NOT VISIBLE` | CockroachDB has MySQL's feature |
+| hash, brin index; `text_pattern_ops`, `jsonb_path_ops`; storage parameters | native | **widened** | Costs only: an ordered index answers what hash and brin answered, CockroachDB compares text by bytes so a prefix `LIKE` needs no operator class, the default inverted index answers `@>`, and there are no heap pages to leave room in |
+| trigram index | `pg_trgm`, installed | built in | No extension. A trigram gist index is built as the inverted one |
+| exclusion constraint | native | **refused** | No `EXCLUDE` |
+| `NULLS NOT DISTINCT` | 15+ | **refused** | A unique index admits any number of NULL keys; dropping the clause changes answers |
+| index key `COLLATE` | native | **refused** | Not on an index key |
+| declarative partitioning | native | **refused** | CockroachDB splits a table into ranges itself |
+| deferrable foreign key | native | **refused** | Every foreign key is checked at the end of its statement |
+| `cidr`, `macaddr`, `tstzrange`, `hstore` | native | **refused** | Not types CockroachDB has. Each refusal names what to use |
+| `json` | text kept as written | **refused** | Accepted and stored as `jsonb`, which keeps no key order, duplicate keys or whitespace — use `jsonb` |
+
+### CockroachDB: what works today
+
+| command | CockroachDB |
+|---|---|
+| `storm ddl -dialect cockroach` | works |
+| `storm portable cockroach` | works |
+| `storm generate -dialect cockroach` | **works** |
+| `storm import` / `diff` / `verify` / `explain` / `watch` | refuse — CockroachDB's `pg_catalog` is an emulation that differs where storm's introspection reads it (a foreign key's actions, for one), so it needs a reader of its own |
+| `migrate.Auto` | refuses with `migrate.ErrCockroach`, recognising the server by the `crdb_version` it reports at login — CockroachDB's `pg_advisory_lock` is accepted and does nothing, so automigrate's one-applier guarantee would not exist there |
+| `storm.SQL` | refused — validated only by a server of the target's kind, and storm's PostgreSQL check prepares into a scratch schema in a way CockroachDB does not accept |
+
+## What differs on ClickHouse, and why
+
+Measured 2026-12-04 against ClickHouse 26.8 and gated in CI
+(`scripts/check/clickhouse.sh`). ClickHouse is an analytical engine: it has
+no transactions, no row locks, no `RETURNING`, no `ON CONFLICT`, and it
+enforces no primary, unique or foreign key. storm's API promises answers
+that rest on several of those, so this target is the one where the most is
+**emulated** — by `runtime/chdrv`, the adapter, rather than by the SQL — and
+where what cannot be emulated honestly is not generated.
+
+The SQL is `compile/clickhouse`'s, the DDL `compile/chddl`'s, and the
+driver is yours: storm is tested against caduceus's
+(`github.com/gsoultan/caduceus/clickhouse/stdlib`, registered as
+`caduceus-clickhouse`). Open it through `chdrv.DSN`, which adds the session
+settings that make ClickHouse answer as PostgreSQL does: NULL for a LEFT
+JOIN's missing row and for an aggregate over no rows, a NULL subtotal key in
+a rollup, and a column's own value, not a same-named alias's, in a `WHERE`.
+
+| Construct | PostgreSQL | ClickHouse | Why |
+|---|---|---|---|
+| Row count of `UPDATE`, `DELETE` | reported | `~` counted | A lightweight write reports none. `chdrv` counts the rows its `WHERE` selects just before it runs; a write landing between the two is not counted |
+| Primary key, `UNIQUE`, unique index | enforced | `~` checked | `ORDER BY` sorts and refuses nothing. `compile/chddl` records every key in a `_storm_keys` table, and `chdrv` refuses an `INSERT … VALUES` whose key is taken — by a stored row or another row of the same statement — with `runtime.ErrUniqueViolation`. Expression keys (`lower(email)`), live-scoped soft-delete uniques and `NULLS NOT DISTINCT` are checked as declared |
+| Foreign key | enforced | `~` checked | A reference to no parent is refused with `runtime.ErrForeignKeyViolation`. A parent `DELETE` performs `ON DELETE`: `CASCADE` deletes, `SET NULL` clears, `RESTRICT` and `NO ACTION` refuse. `SET DEFAULT` is **refused** at generate time |
+| Key checks under concurrency | atomic | **best effort** | Each check is a read just before the write, and with no transaction nothing holds the answer still: two writers inserting the same key at the same instant can both succeed. An `INSERT … SELECT` and an `UPDATE` are not checked |
+| Transactions | yes | **unit of work** | `StartTx` pins one connection; every statement runs when called. `Rollback` after a write returns `chdrv.ErrNoRollback`, naming how many writes stand, rather than pretend |
+| `FOR UPDATE`, `FOR SHARE`, `SKIP LOCKED`, `Take`, `LOCK TABLE` | yes | **not generated** | No row locks. Calling one is a compile error |
+| Upsert (`ON CONFLICT`) | yes | **not generated** | No such clause, and a check-then-write would not be atomic |
+| `RETURNING` | yes | **not generated** | Keys are made client-side (uuid), so an insert needs nothing back |
+| `DISTINCT ON`, `LATERAL` | yes | **not generated** | Neither exists |
+| `CHECK` | NULL passes | the same | ClickHouse fails a NULL check, so each is written `ifNull(expr, true)` |
+| `numeric` arithmetic | exact | `~` Decimal | A plain decimal literal is Float64 here, so every literal and parameter is cast to a Decimal at its scale, division is done at scale + 6 and rounded, and aggregates are rounded back to the column's scale |
+| `lag`, `lead`, `first_value` | NULL at the edge | `~` | ClickHouse returns the type's default; storm uses `lagInFrame(toNullable(x))` over the whole partition and `first_value_respect_nulls` |
+| `ORDER BY … DESC` | NULLs first | `~` | Written `DESC NULLS FIRST` |
+| `lower`, `upper` | Unicode | `~` | Written `lowerUTF8`, `upperUTF8` |
+| `UNION` | distinct | `~` | Written `UNION DISTINCT`, wrapped so the `ORDER BY` binds to the whole |
+| Recursive CTE | cycle-safe via storm's path | `~` array path | `WITH RECURSIVE` with an array of visited keys |
+| enum | ordered by declaration | `Enum8`/`Enum16` | Numbered in declaration order, so it sorts the same |
+| `timestamptz` | 4713 BC – 294276 AD | `DateTime64(6, 'UTC')` | Years 1900–2299 only; Go's zero time is stored as 1900-01-01 and read back as zero |
+| index | btree, … | skip index | `minmax`, or `bloom_filter` for a unique key so its check is cheap |
+| array column, `serial`, table with no primary key, exclusion constraint, partitioning, PostgreSQL-only types | native | **refused** | Each refusal names what to use |
+
+### ClickHouse: what works today
+
+| command | ClickHouse |
+|---|---|
+| `storm ddl -dialect clickhouse` | works — one statement per element, `_storm_keys` first |
+| `storm portable clickhouse` | works |
+| `storm generate -dialect clickhouse` | **works** |
+| `storm import` / `diff` / `verify` / `explain` / `watch`, `migrate.Auto` | refuse — PostgreSQL's catalogue and advisory lock |
+| `storm.SQL` | refused — validated only by a server of the target's kind |
+
+## Cassandra and ScyllaDB run native CQL
+
+Measured 2026-12-05 against Cassandra 5.0 and ScyllaDB 2025.1, and gated in
+CI against both (`scripts/check/cassandra.sh`). A package generated for
+`-dialect cassandra` sends the statements `compile/cql` writes, and
+`runtime/caduceusdrv/cqldrv` runs them as CQL through caduceus. What CQL can
+answer goes to the server as written; what it cannot is finished in the
+driver, over the rows the server returned. Nothing is mirrored and no other
+database is involved.
+
+| Construct | Cassandra / ScyllaDB | Why |
+|---|---|---|
+| Storage | **one table per model**, keyed by the model's primary key as one partition key | uuid, boolean, smallint/int/bigint, blob and double natively; timestamps, enums, documents and the rest as text, in the forms storm's SQLite target uses, so text order is time order |
+| Rules | **`_storm_schema`**, written by `storm ddl -dialect cassandra` | Each table's NOT NULL columns, defaults, unique keys and foreign keys. A pool reads it at `NewPool`, and again on `Pool.Refresh` after DDL |
+| Keyed reads | **one keyed `SELECT` per key** | A WHERE that pins every primary key column with `=` or `IN` (up to 256 keys) reads those partitions and nothing else |
+| Other reads | **a scan** | Columns set equal to one value are filtered at the server (`ALLOW FILTERING`); the rest of the WHERE, `ORDER BY`, `OFFSET`, `LIMIT`, keyset paging, `Count` and `Exists` are applied in the driver. The cost is the rows the server filter lets through, not the rows returned |
+| Predicates | **the full set** | Comparisons, `IN`, `LIKE`/`ILIKE`, prefix and suffix, `EqLower`, null tests, `Any`/`Not` and the JSON predicates are evaluated in the driver with PostgreSQL's semantics |
+| Insert | **`IF NOT EXISTS`** | A duplicate key is `runtime.ErrUniqueViolation`, not an overwrite |
+| Update, delete | **read, then one lightweight transaction per row** | Each row is written by key, conditioned on still holding what was read in every column the statement reads or writes; a row changed in between is read again and written if it still matches. Each row is atomic; a statement over several rows is not |
+| Unique and foreign keys, NOT NULL, defaults, `ON DELETE` | **enforced by the driver** | A unique value is looked up before a row takes it, a parent before a row points at it, and a delete performs each referencing key's `ON DELETE`. The check and the write are not locked together, so two writers racing for one unique value can both win |
+| `CHECK`, generated columns | **evaluated by the driver** | On every insert and update, before the write: a generated column is computed from the row, and a CHECK that is FALSE is `runtime.ErrCheckViolation` (NULL passes, as in SQL). The expression may use comparisons, `IN`, `LIKE`, `BETWEEN`, `IS NULL`, `CASE`, arithmetic, `\|\|` and `lower`, `upper`, `trim`, `length`, `char_length`, `abs`, `coalesce`; anything else (a cast, another function) is refused by `storm portable`. An update conditions its write on the columns those expressions read, so a concurrent change to one of them is read again |
+| Relations and fetch plans | **yes** | Plans, has-many, its inverse and many-to-many load as on every target: one keyed or `IN` read per level. `ChildTop` reads the children of every parent in one scan and keeps the first n of each (`LIMIT n PER` the key) in the driver |
+| Declared joins | **a hash join in the driver** | The declaring table is read with its own conjuncts; each joined table is then read once, by `IN` over the keys the rows so far carry when its ON clause is an equality with an earlier table (a keyed read when that column is its primary key), or scanned otherwise. Inner and LEFT joins, any ON expression, the declared WHERE, order and paging, and `Count` run as on SQL. A join over a CTE, an aggregate, a window function or a JSON field is refused by name until stage 4 |
+| `Has…`/`HasNo…`, probes | **an EXISTS the driver answers** | The related table is read once per statement, filtered by what the EXISTS says about it alone, and grouped by the key it is correlated on; each row is then a lookup. The read costs a scan of the related table |
+| Aggregations | **grouped in the driver** | The rows are read as any other read (a join's tables included), then grouped, with `count`, `sum`, `avg`, `min` and `max`, `DISTINCT`, `FILTER`, `HAVING`, ordering by any output and paging over the groups. `date_trunc` (in UTC), `nullif` and the other evaluated functions may group. A numeric result is a double rounded to its declared scale, as on SQLite. Grouping sets, `FirstOf` and window functions are refused by name until a later stage |
+| Unions | **merged in the driver** | Each branch is read as any other read, with its own declared WHERE and its table's live rows; the rows are appended in branch order (`UNION` keeps the first of equal rows), then ordered by the outputs and capped |
+| Recursive reads (`Descend`, `Ascend`) | **one read per level** | The roots are read by key, then each level is the rows whose parent is one of the level's keys (or, upward, the rows the level points at), with the live rows only at every level. A row already on the path that reached it is not followed again, as PostgreSQL's path array guards a cycle, so a cycle ends and two roots on one chain each get their own path. The depth bound is required |
+| Versioned update | **yes** | A stale version is `runtime.ErrStaleWrite` |
+| Transactions | **a unit of work** | `StartTx` runs its writes as they come; `Rollback` after a write returns `cqldrv.ErrNoRollback` |
+| `RETURNING`, upsert, row locks | **not generated** | A lightweight transaction applies or does not; it names no conflict target and returns nothing |
+| Bulk load | one insert per row | |
+
+### Cassandra: what is not generated yet
+
+`storm portable cassandra` and `storm generate -dialect cassandra` refuse each
+of these by name, until the stage that adds it: grouping sets, `FirstOf`,
+window functions, a declared join over an aggregation, projections,
+arcs and polymorphic references, a `CHECK` or generated column whose expression the
+driver cannot evaluate, a unique key
+over an expression or with a WHERE of its own, `ON UPDATE` actions,
+`ON DELETE SET DEFAULT`, deferrable keys, row locks, `Takes`, `Tallies` and
+`InsertSelect`.
+
+### Cassandra: what works today
+
+| command | Cassandra / ScyllaDB |
+|---|---|
+| `storm ddl -dialect cassandra` (or `scylla`) | works — CQL tables, then `_storm_schema` rows |
+| `storm portable cassandra` | works — the list above |
+| `storm generate -dialect cassandra` | **works** |
+| `storm import` / `diff` / `verify` / `explain` / `watch`, `migrate.Auto`, `storm.SQL` | refuse |
+
 ## Why this strengthens the thesis rather than diluting it
 
 GORM, Ent, and Bun branch on dialect **per query, at runtime**, because they
@@ -148,30 +298,30 @@ feature, the target, and the source line. It never fails on a customer's install
 
 `✓` native · `~` emulated by a lowering pass · `✗` generation error
 
-| | Postgres | MySQL 8 | MariaDB 10.6 | SQL Server | Oracle 19 | SQLite 3.45 | MongoDB 7 |
-|---|---|---|---|---|---|---|---|
-| Placeholder | `$1` | `?` | `?` | `@p1` | `:1` | `?` | BSON |
-| Ident quote | `"` | `` ` `` | `` ` `` | `[ ]` | `"` | `"` | — |
-| Max ident | 63 | 64 | 64 | 128 | 128 (30 pre-12.2) | none | — |
-| `RETURNING` | ✓ | ✗ → `~` | ✓ insert/delete | ✓ `OUTPUT` | ✓ `RETURNING INTO` | ✓ | `~` findAndModify |
-| CTE | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ |
-| Recursive CTE | ✓ | ✓ | ✓ | ✓ | ✓ (+`CONNECT BY`) | ✓ | `~` `$graphLookup` |
-| Window fns | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | `~` `$setWindowFields` |
-| `LATERAL` | ✓ | ✓ 8.0.14+ | ✗ | ✓ `APPLY` | ✓ 12c+ | ✗ → `~` window | `~` `$lookup` pipeline |
-| Array bind | ✓ `= ANY($1)` | `~` expand | `~` expand | `~` TVP/expand | `~` expand | `~` `json_each` | ✓ `$in` |
-| Upsert | ✓ `ON CONFLICT` | ✓ `ON DUP KEY` | ✓ | ✓ `MERGE` | ✓ `MERGE` | ✓ `ON CONFLICT` | ✓ `upsert:true` |
-| Bulk load | ✓ `COPY` | `~` emulated | `~` emulated | ✓ **bcp**, implemented | ✓ array DML | `~` multi-row `INSERT` | ✓ `bulkWrite` |
-| Non-equi join | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ |
-| Foreign keys | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ |
-| Multi-stmt tx | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ (one writer) | `~` replica set |
-| Index methods | btree, hash, gin, gist, spgist, brin | btree, hash, fulltext | btree, hash, fulltext | clustered/nonclustered, columnstore | btree, bitmap | btree | single, compound, text |
-| Full-text search | ✓ `tsvector`: `Matches`, `WebSearch` | ✓ `FULLTEXT`: `Matches` | ✓ `FULLTEXT`: `Matches` | ✗ | ✗ | ✗ | ✗ |
-| Partial index | ✓ `WHERE` | ✗ | ✗ | ✓ filtered | ✗ (function-based) | ✓ `WHERE` | ✓ `partialFilterExpression` |
-| Covering index | ✓ `INCLUDE` | `~` trailing keys | `~` trailing keys | ✓ `INCLUDE` | `~` trailing keys | `~` trailing keys | ✗ |
-| Expression index | ✓ | ✓ 8.0.13+ | ✓ | ✓ computed column | ✓ | ✓ | ✗ |
-| Operator class / prefix | ✓ opclass, collation | ✓ prefix length | ✓ prefix length | ✗ | ✗ | collation (`BINARY`, `NOCASE`, `RTRIM`) | ✗ |
-| Unique NULLs | distinct, or `NULLS NOT DISTINCT` (15+) | distinct | distinct | one NULL | distinct | distinct | `sparse` |
-| Concurrent build | ✓ `CONCURRENTLY` | ✓ online DDL | ✓ | ✓ `ONLINE` | ✓ `ONLINE` | ✗ | ✓ background |
+| | Postgres | MySQL 8 | MariaDB 10.6 | SQL Server | Oracle 19 | SQLite 3.45 | MongoDB 7 | CockroachDB 25.2 | ClickHouse 26.8 |
+|---|---|---|---|---|---|---|---|---|---|
+| Placeholder | `$1` | `?` | `?` | `@p1` | `:1` | `?` | BSON | `$1` | `?` (numbered by storm) |
+| Ident quote | `"` | `` ` `` | `` ` `` | `[ ]` | `"` | `"` | — | `"` | `"` |
+| Max ident | 63 | 64 | 64 | 128 | 128 (30 pre-12.2) | none | — | none | none |
+| `RETURNING` | ✓ | ✗ → `~` | ✓ insert/delete | ✓ `OUTPUT` | ✓ `RETURNING INTO` | ✓ | `~` findAndModify | ✓ | ✗ not generated |
+| CTE | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ | ✓ | ✓ |
+| Recursive CTE | ✓ | ✓ | ✓ | ✓ | ✓ (+`CONNECT BY`) | ✓ | `~` `$graphLookup` | ✓ | ✓ |
+| Window fns | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | `~` `$setWindowFields` | ✓ | ✓ (`~` edges) |
+| `LATERAL` | ✓ | ✓ 8.0.14+ | ✗ | ✓ `APPLY` | ✓ 12c+ | ✗ → `~` window | `~` `$lookup` pipeline | ✓ | ✗ not generated |
+| Array bind | ✓ `= ANY($1)` | `~` expand | `~` expand | `~` TVP/expand | `~` expand | `~` `json_each` | ✓ `$in` | ✓ `= ANY($1)` | ✓ `IN ?` |
+| Upsert | ✓ `ON CONFLICT` | ✓ `ON DUP KEY` | ✓ | ✓ `MERGE` | ✓ `MERGE` | ✓ `ON CONFLICT` | ✓ `upsert:true` | ✓ `ON CONFLICT` | ✗ not generated |
+| Bulk load | ✓ `COPY` | `~` emulated | `~` emulated | ✓ **bcp**, implemented | ✓ array DML | `~` multi-row `INSERT` | ✓ `bulkWrite` | `~` multi-row `INSERT` | `~` multi-row `INSERT` |
+| Non-equi join | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ | ✓ | ✓ |
+| Foreign keys | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ | ✓ (not deferrable) | `~` checked by `chdrv` |
+| Multi-stmt tx | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ (one writer) | `~` replica set | ✓ serializable | ✗ unit of work |
+| Index methods | btree, hash, gin, gist, spgist, brin | btree, hash, fulltext | btree, hash, fulltext | clustered/nonclustered, columnstore | btree, bitmap | btree | single, compound, text | ordered, inverted (`gin`); hash/brin → ordered | skip indexes: minmax, bloom_filter |
+| Full-text search | ✓ `tsvector`: `Matches`, `WebSearch` | ✓ `FULLTEXT`: `Matches` | ✓ `FULLTEXT`: `Matches` | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ |
+| Partial index | ✓ `WHERE` | ✗ | ✗ | ✓ filtered | ✗ (function-based) | ✓ `WHERE` | ✓ `partialFilterExpression` | ✓ `WHERE` | `~` unique only, checked by `chdrv` |
+| Covering index | ✓ `INCLUDE` | `~` trailing keys | `~` trailing keys | ✓ `INCLUDE` | `~` trailing keys | `~` trailing keys | ✗ | ✓ `STORING` | ✗ |
+| Expression index | ✓ | ✓ 8.0.13+ | ✓ | ✓ computed column | ✓ | ✓ | ✗ | ✓ | ✓ |
+| Operator class / prefix | ✓ opclass, collation | ✓ prefix length | ✓ prefix length | ✗ | ✗ | collation (`BINARY`, `NOCASE`, `RTRIM`) | ✗ | trigram only; others dropped | ✗ |
+| Unique NULLs | distinct, or `NULLS NOT DISTINCT` (15+) | distinct | distinct | one NULL | distinct | distinct | `sparse` | distinct (no `NULLS NOT DISTINCT`) | `~` distinct, or `NULLS NOT DISTINCT` |
+| Concurrent build | ✓ `CONCURRENTLY` | ✓ online DDL | ✓ | ✓ `ONLINE` | ✓ `ONLINE` | ✗ | ✓ background | ✓ always online | ✓ |
 
 ## Sharding is not a dialect concern
 
