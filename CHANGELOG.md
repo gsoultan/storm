@@ -14,6 +14,15 @@ a release note that cannot be checked is marketing.
 
 ## Unreleased
 
+### Added: `caduceusdrv.Pool.Stat`
+
+A pool's state for metrics: connections acquired, idle and being opened,
+the most it opens, and counters of acquires, of the ones that waited and for
+how long, and of the ones given up. The names are `pgxpool.Stat`'s, so an
+application moving from `pgxdrv` keeps its pool dashboards. The counters are
+atomics on the acquire path; `Stat` takes the pool's lock once, to count the
+idle list.
+
 ### Fixed: reliability review of 2026-12-03
 
 Each fix ships a test that fails before it and passes after.
