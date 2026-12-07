@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gsoultan/caduceus"
@@ -44,6 +45,10 @@ type Pool struct {
 	mu     sync.Mutex
 	idle   []*member
 	closed bool
+
+	// What Stat reports. constructing is a gauge; the rest only grow.
+	constructing, acquires, emptyAcquires, canceledAcquires atomic.Int64
+	emptyAcquireWait                                        atomic.Int64 // nanoseconds
 }
 
 var _ runtime.DB = (*Pool)(nil)
@@ -84,7 +89,10 @@ func (p *Pool) MaxConns() int { return p.config.MaxConns }
 // acquire takes a slot and a connection: an idle one that is still sound, or
 // a new one.
 func (p *Pool) acquire(ctx context.Context) (*member, error) {
-	if err := p.slot(ctx); err != nil {
+	start := time.Now()
+	waited, err := p.slot(ctx)
+	if err != nil {
+		p.canceledAcquires.Add(1)
 		return nil, err
 	}
 	now := time.Now()
@@ -111,23 +119,44 @@ func (p *Pool) acquire(ctx context.Context) (*member, error) {
 			discard(m.conn)
 			continue
 		}
+		p.acquired(waited, start)
 		return m, nil
 	}
+	p.constructing.Add(1)
 	conn, err := caduceus.ConnectConfig(ctx, p.config.Conn.Copy(), p.config.options())
+	p.constructing.Add(-1)
 	if err != nil {
 		<-p.slots
+		if ctx.Err() != nil {
+			p.canceledAcquires.Add(1)
+		}
 		return nil, fmt.Errorf("caduceusdrv: connect: %w", err)
 	}
+	// No idle connection to hand out, so the caller waited for one to be
+	// opened: an empty acquire, as pgxpool counts it.
+	p.acquired(true, start)
 	return &member{conn: conn, pool: p, born: now}, nil
+}
+
+// acquired counts one connection handed out, and the wait for it when there
+// was one.
+func (p *Pool) acquired(waited bool, start time.Time) {
+	p.acquires.Add(1)
+	if waited {
+		p.emptyAcquires.Add(1)
+		p.emptyAcquireWait.Add(int64(time.Since(start)))
+	}
 }
 
 // slot waits for room for one more connection in use: until ctx is done, or
 // AcquireTimeout passes, which reports a pool that leaks connections rather
 // than hanging on it.
-func (p *Pool) slot(ctx context.Context) error {
+//
+// waited reports that no slot was free at once.
+func (p *Pool) slot(ctx context.Context) (waited bool, err error) {
 	select {
 	case p.slots <- struct{}{}:
-		return nil
+		return false, nil
 	default:
 	}
 	var timeout <-chan time.Time
@@ -138,11 +167,11 @@ func (p *Pool) slot(ctx context.Context) error {
 	}
 	select {
 	case p.slots <- struct{}{}:
-		return nil
+		return true, nil
 	case <-ctx.Done():
-		return ctx.Err()
+		return true, ctx.Err()
 	case <-timeout:
-		return ErrPoolExhausted
+		return true, ErrPoolExhausted
 	}
 }
 
