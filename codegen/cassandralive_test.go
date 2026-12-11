@@ -781,9 +781,15 @@ func TestAggregations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Grouped by author, in key order; cy's only post and ann's a3 are deleted.
-	if len(by) != 2 || by[0].Posts != 2 || by[0].Views.V.String() != "14" || by[0].TopViews.V != 9 ||
-		by[0].Big != 2 || by[1].Posts != 1 || by[1].Big != 0 {
+	// Grouped by author; cy's only post and ann's a3 are deleted. The groups
+	// come in key order, and which of ann and bob sorts first is chance: their
+	// ids are uuidv7s made in the same millisecond, whose remaining bits are
+	// random. So each group is found by its author rather than its place.
+	if len(by) == 2 && by[0].AuthorID != f.ann.ID {
+		by[0], by[1] = by[1], by[0]
+	}
+	if len(by) != 2 || by[0].AuthorID != f.ann.ID || by[0].Posts != 2 || by[0].Views.V.String() != "14" ||
+		by[0].TopViews.V != 9 || by[0].Big != 2 || by[1].AuthorID != f.bob.ID || by[1].Posts != 1 || by[1].Big != 0 {
 		t.Fatalf("ByAuthor: %+v", by)
 	}
 	top, err := q.AllTopAuthors(ctx, ex)
