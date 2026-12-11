@@ -159,15 +159,6 @@ func BinaryResult(op ArithOp, in []Type, divScale int) (Type, error) {
 	return unifyAll("arithmetic", in)
 }
 
-// integerFamily reports the types whose division truncates.
-func integerFamily(n string) bool {
-	switch n {
-	case TypeInt2, TypeInt4, TypeInt8:
-		return true
-	}
-	return false
-}
-
 // Literal is a declaration-time constant.
 type Literal struct {
 	// Kind is the storm type name the literal carries.

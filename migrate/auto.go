@@ -213,6 +213,16 @@ func (e *DestructiveError) Destructive() []Change {
 // it stores and only catalog form compares against catalog form. See the
 // commentary in normalize.go.
 func Auto(ctx context.Context, c *caduceus.Conn, want *schema.Schema, o AutoOptions) (Result, error) {
+	return auto(ctx, c, want, o, nil)
+}
+
+// auto is Auto. dirty, when set, is told when the session could not be put
+// back as it came: the migration lock still held, or search_path or
+// lock_timeout not restored. AutoPool closes such a connection rather than
+// give it back to the pool, where the lock would make every later migration
+// wait out LockWait and fail, and the settings would follow application
+// queries.
+func auto(ctx context.Context, c *caduceus.Conn, want *schema.Schema, o AutoOptions, dirty *bool) (Result, error) {
 	ns := o.namespace()
 	if err := validIdent(ns); err != nil {
 		return Result{}, err
@@ -251,8 +261,11 @@ func Auto(ctx context.Context, c *caduceus.Conn, want *schema.Schema, o AutoOpti
 		// search_path. Cleanup gets its own deadline for the same reason.
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 		defer cancel()
-		_, _ = c.Exec(ctx, "SELECT set_config('search_path', $1, false)", prevPath)
-		_, _ = c.Exec(ctx, "SELECT set_config('lock_timeout', $1, false)", prevLock)
+		_, pathErr := c.Exec(ctx, "SELECT set_config('search_path', $1, false)", prevPath)
+		_, lockErr := c.Exec(ctx, "SELECT set_config('lock_timeout', $1, false)", prevLock)
+		if (pathErr != nil || lockErr != nil) && dirty != nil {
+			*dirty = true
+		}
 	}()
 
 	waited, err := lock(ctx, c, ns, o)
@@ -276,6 +289,9 @@ func Auto(ctx context.Context, c *caduceus.Conn, want *schema.Schema, o AutoOpti
 		defer cancel()
 		if _, err := c.Exec(ctx, "SELECT pg_advisory_unlock($1)", advisoryKey(ns)); err != nil {
 			o.logf("storm: releasing the migration lock failed (it is released on disconnect): %v", err)
+			if dirty != nil {
+				*dirty = true
+			}
 		}
 	}()
 
@@ -538,12 +554,12 @@ func lockHolder(ctx context.Context, c *caduceus.Conn, key int64) string {
 	return "; held by " + strings.Join(parts, ", ")
 }
 
-const (
-	pollInterval = 100 * time.Millisecond
-	// cleanupTimeout bounds the unlock and the session restore. They run on a
-	// context detached from the caller's, so something has to stop them.
-	cleanupTimeout = 5 * time.Second
-)
+const pollInterval = 100 * time.Millisecond
+
+// cleanupTimeout bounds the unlock and the session restore. They run on a
+// context detached from the caller's, so something has to stop them. A
+// variable only so a test can make the cleanup fail on a healthy connection.
+var cleanupTimeout = 5 * time.Second
 
 // advisoryKey is the lock every storm process migrating this namespace agrees
 // on. It must be stable across builds and versions — two replicas on different
@@ -576,8 +592,16 @@ func AutoPool(ctx context.Context, p *caduceusdrv.Pool, want *schema.Schema, o A
 	var ran bool
 	err := p.Acquire(ctx, func(c *caduceus.Conn) error {
 		ran = true
+		var dirty bool
 		var err error
-		res, err = Auto(ctx, c, want, o)
+		res, err = auto(ctx, c, want, o, &dirty)
+		if dirty {
+			// Closed, the pool discards it, and PostgreSQL drops the session's
+			// advisory lock and settings with it.
+			cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+			_ = c.Close(cctx)
+			cancel()
+		}
 		return err
 	})
 	if err != nil && !ran {

@@ -14,6 +14,37 @@ a release note that cannot be checked is marketing.
 
 ## Unreleased
 
+### Changed: one allocation fewer on every PostgreSQL query
+
+A `caduceusdrv.Pool` or `Conn` query opens caduceus's cursor inside storm's
+adapter (`caduceus.Conn.QueryInto`), so the two are one allocation. Every
+gated path in bench/ALLOCS drops by one: a point read is 3 allocations (was
+4), 1,000 rows 3 (was 4), `List` of 1,000 4 (was 5). The combined object
+lands in a larger size class, so a query allocates 24 bytes more. A
+transaction's queries are unchanged: `caduceus.Tx` has no `QueryInto`.
+
+### Fixed: `migrate.AutoPool` gave back a connection still holding its lock
+
+When the unlock or the session restore failed on a connection that was
+itself healthy (their own deadline passed), the connection went back to the
+pool holding the session-scoped migration lock, so every later migration
+through the pool waited out `LockWait` and failed with `ErrLockBusy`.
+AutoPool now closes such a connection; the server drops the lock with it.
+
+### Added: a goroutine leak gate
+
+`internal/leakcheck` fails a package's tests when they leave a goroutine
+blocked for ever, using Go 1.27's `goroutineleak` profile, so it stays
+standard-library only. The root package, `runtime` and its drivers,
+`migrate`, `pglock` and `pgstat` run under it.
+
+### Security: toolchain Go 1.27.5
+
+govulncheck reported GO-2026-7038 (encoding/json) as reachable through
+`runtime.JSON.Unmarshal` on Go 1.27.4. The modules now name `toolchain
+go1.27.5` and CI runs it. The `go` line stays 1.27.4, so adopters are not
+forced up, but should build with 1.27.5 or later.
+
 ### Added: `caduceusdrv.Pool.Stat`
 
 A pool's state for metrics: connections acquired, idle and being opened,

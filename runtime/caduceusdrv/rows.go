@@ -23,9 +23,15 @@ type ender interface{ end() }
 
 // rows adapts caduceus's rows to runtime.Rows. release, when set, gives the
 // pooled connection back once the rows are closed, and runs once.
+//
+// own is the cursor itself when the rows were opened on a connection, which
+// takes a caller's cursor (caduceus.Conn.QueryInto): the adapter and the
+// cursor are then one allocation rather than two, on every query a Pool or a
+// Conn runs. r points at own then, and at caduceus's cursor otherwise.
 type rows struct {
 	r       *caduceus.Rows
 	release ender
+	own     caduceus.Rows
 }
 
 var _ runtime.Rows = (*rows)(nil)
@@ -51,6 +57,15 @@ func (r *rows) Close() {
 // cidr in text, which the generated scanners would misread rather than
 // refuse, so such a result is refused here, naming the column.
 func newRows(r *caduceus.Rows, release ender) (*rows, error) {
+	if err := checkFormats(r, release); err != nil {
+		return nil, err
+	}
+	return &rows{r: r, release: release}, nil
+}
+
+// checkFormats is newRows's check. A result it refuses is closed and its
+// connection released.
+func checkFormats(r *caduceus.Rows, release ender) error {
 	for i, f := range r.Fields() {
 		if f.Format == ResultFormat(f.DataTypeOID) || sameInBoth(f.DataTypeOID) {
 			continue
@@ -60,13 +75,13 @@ func newRows(r *caduceus.Rows, release ender) (*rows, error) {
 			if release != nil {
 				release.end()
 			}
-			return nil, fmt.Errorf(
+			return fmt.Errorf(
 				"storm: column %d %q (oid %d) arrived in %s format and storm decodes it in %s — "+
 					"open the connection with caduceusdrv.Connect, or with caduceusdrv.Options()",
 				i+1, f.Name, f.DataTypeOID, formatName(f.Format), formatName(ResultFormat(f.DataTypeOID)))
 		}
 	}
-	return &rows{r: r, release: release}, nil
+	return nil
 }
 
 // sameInBoth reports whether a type's text and binary forms are the same

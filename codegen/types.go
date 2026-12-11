@@ -235,12 +235,6 @@ func isNullable(c *schema.Column) bool {
 	return !c.NotNull
 }
 
-// decodeExpr renders one column's decode line.
-// decodeExpr emits the scan for one column, using the PostgreSQL family.
-func decodeExpr(c *schema.Column, i int) string {
-	return decodeExprIn(c, i, decodersFor(DialectPostgres, ""))
-}
-
 // decodeExprIn emits the scan for one column against a decoder family.
 //
 // Which family is a GENERATE-time choice, so the emitted call names its package
