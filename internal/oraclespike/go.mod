@@ -2,9 +2,7 @@
 // for a measurement, exactly as internal/mssqlspike gains it no SQL Server one.
 module github.com/gsoultan/storm/v2/internal/oraclespike
 
-go 1.27.4
-
-toolchain go1.27.5
+go 1.27.5
 
 replace github.com/gsoultan/storm/v2 => ../..
 
@@ -13,4 +11,4 @@ require (
 	github.com/sijms/go-ora/v2 v2.9.0
 )
 
-require github.com/gsoultan/caduceus v0.2.8 // indirect
+require github.com/gsoultan/caduceus v0.3.0 // indirect
