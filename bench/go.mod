@@ -2,6 +2,8 @@ module github.com/gsoultan/storm/v2/bench
 
 go 1.27.4
 
+toolchain go1.27.5
+
 replace github.com/gsoultan/storm/v2 => ../
 
 require (

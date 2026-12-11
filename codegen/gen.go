@@ -1259,11 +1259,6 @@ func (g *gen) colIndex(name string) int {
 	return -1
 }
 
-// fallibleColumn reports whether one column's decoder can fail.
-func fallibleColumn(c *schema.Column) bool {
-	return fallibleIn(c, decodersFor(DialectPostgres, ""))
-}
-
 // fallibleIn asks the DIALECT whether this column's decode can fail.
 //
 // Not a property of the type alone. MySQL packs a DATETIME component-wise

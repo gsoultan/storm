@@ -20,6 +20,9 @@ import (
 // query runs sql on s. release, when set, is run once the rows are closed,
 // or at once if there are none to close.
 func query(ctx context.Context, s session, sql string, in []any, release ender) (runtime.Rows, error) {
+	if c, ok := s.(*caduceus.Conn); ok {
+		return queryConn(ctx, c, sql, in, release)
+	}
 	r, err := s.Query(ctx, sql, args(in)...)
 	if err != nil {
 		if release != nil {
@@ -28,6 +31,26 @@ func query(ctx context.Context, s session, sql string, in []any, release ender) 
 		return nil, classify(err)
 	}
 	return newRows(r, release)
+}
+
+// queryConn is query on a connection, which opens its cursor inside the
+// adapter so the two cost one allocation. The adapter is new on every call
+// rather than kept on the connection: a caller holding rows it has closed
+// must not be able to read the next query's, which on a pooled connection
+// would be another goroutine's.
+func queryConn(ctx context.Context, c *caduceus.Conn, sql string, in []any, release ender) (runtime.Rows, error) {
+	rw := &rows{release: release}
+	if err := c.QueryInto(ctx, &rw.own, sql, args(in)...); err != nil {
+		if release != nil {
+			release.end()
+		}
+		return nil, classify(err)
+	}
+	rw.r = &rw.own
+	if err := checkFormats(rw.r, release); err != nil {
+		return nil, err
+	}
+	return rw, nil
 }
 
 func exec(ctx context.Context, s session, sql string, in []any) (int64, error) {

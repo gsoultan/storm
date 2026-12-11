@@ -456,11 +456,6 @@ func (d decoders) q(name string) string {
 	return d.pkg + "." + name
 }
 
-// needsRuntime reports whether a generated file must import `runtime` in
-// addition to its own decoder family. Always: the Row types, the token stream
-// and the executor port all live there, whichever family decodes the bytes.
-func (d decoders) needsRuntime() bool { return true }
-
 // family is the import a generated file needs for its decoders, or "" when
 // that is `runtime` itself.
 func (d decoders) family() string {

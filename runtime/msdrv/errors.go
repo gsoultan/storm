@@ -291,12 +291,3 @@ func classify(err error) error {
 		Err:        err,
 	}
 }
-
-// code returns a server error's number, or 0.
-func code(err error) int32 {
-	var e *Error
-	if errors.As(err, &e) {
-		return e.Number
-	}
-	return 0
-}
