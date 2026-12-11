@@ -1,4 +1,4 @@
 github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=
 github.com/google/uuid v1.6.0/go.mod h1:TIyPZe4MgqvfeYDBFedMoGGpEw/LqOeaOT+nhxU+yHo=
-github.com/gsoultan/caduceus v0.2.8 h1:sZrVpp+KyzdCgPDQ43dc3brEDzwKLxqx2yg1LEedacI=
-github.com/gsoultan/caduceus v0.2.8/go.mod h1:joA4Xx9UohbKpWFMLg6f8+diy4r7vQj4SJTCVuFDJTw=
+github.com/gsoultan/caduceus v0.3.0 h1:2oJG8trQGJ756WplMvST4BJKTyHofJIvS35T/Sep0gg=
+github.com/gsoultan/caduceus v0.3.0/go.mod h1:37L3T/0qyCdbQ+9hlocS8/2YC5FK79qAiHJW7f2FPHA=

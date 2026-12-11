@@ -1,6 +1,6 @@
 ---
 tags: [storm, releases]
-updated: 2026-12-02
+updated: 2026-12-11
 ---
 
 # Changelog
@@ -13,6 +13,19 @@ Every entry names what changed and — where it matters — what it cost, becaus
 a release note that cannot be checked is marketing.
 
 ## Unreleased
+
+### Changed: caduceus v0.3.0 and Go 1.27.5, one allocation fewer again
+
+Every module that depends on caduceus moves from v0.2.8 to v0.3.0, and every
+module's `go` directive from 1.27.4 to 1.27.5, the release caduceus now
+requires for the standard library's security fixes. No storm API changed
+(`scripts/check/apicompat.sh` is clean against v2.1.6).
+
+caduceus v0.3.0 gives a pooled connection back through a value instead of a
+closure over an `atomic.Bool`, so a `caduceusdrv.Pool` query allocates once
+less. Every gated PostgreSQL path in bench/ALLOCS drops by one: a point read
+is 2 allocations (was 3), 1,000 rows 2 (was 3), `List` of 1,000 3 (was 4).
+The MySQL budget is unchanged.
 
 ### Changed: one allocation fewer on every PostgreSQL query
 

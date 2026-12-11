@@ -1,8 +1,6 @@
 module github.com/gsoultan/storm/v2/bench
 
-go 1.27.4
-
-toolchain go1.27.5
+go 1.27.5
 
 replace github.com/gsoultan/storm/v2 => ../
 
@@ -24,7 +22,7 @@ require (
 	github.com/bmatcuk/doublestar v1.3.4 // indirect
 	github.com/go-openapi/inflect v0.19.0 // indirect
 	github.com/google/go-cmp v0.6.0 // indirect
-	github.com/gsoultan/caduceus v0.2.8 // indirect
+	github.com/gsoultan/caduceus v0.3.0 // indirect
 	github.com/hashicorp/hcl/v2 v2.18.1 // indirect
 	github.com/jackc/pgpassfile v1.0.0 // indirect
 	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect
